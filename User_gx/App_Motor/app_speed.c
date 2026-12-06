@@ -73,11 +73,11 @@ void App_Motor_Data_Update(void){
 
 void App_Speed_Init(void)
 {
-    PID_Init(&pid_speed_l,2.7f, 0.0f, 0.0f);
-    PID_LimitConfig(&pid_speed_l, 60.0f, -60.0f);
+    PID_Init(&pid_speed_l,3.21f, 0.0f, 0.0f);
+    PID_LimitConfig(&pid_speed_l, 80.0f, -80.0f);
 
-    PID_Init(&pid_speed_r, 2.7f, 0.0f, 0.0f);
-    PID_LimitConfig(&pid_speed_r, 60.0f, -60.0f);
+    PID_Init(&pid_speed_r, 3.2f, 0.0f, 0.0f);
+    PID_LimitConfig(&pid_speed_r, 80.0f, -80.0f);
 
 
 }

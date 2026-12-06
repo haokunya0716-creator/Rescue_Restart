@@ -26,9 +26,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "App_Assist.h"
 #include "app_button.h"
 #include "app_encoder.h"
 #include "app_usart.h"
+#include "app_uart_rx.h"
 #include "task.h"
 #include "drv8701.h"
 #include "gx_delay.h"
@@ -39,6 +41,26 @@
 #include "App_Task.h"
 #include "JY901S.h"
 #include "rescue_usart2.h"
+#include "App_Manual/app_manual.h"
+#define RESCUE_MODE_TASK  0  // KEY2 启动比赛
+#define RESCUE_MODE_X     1  // KEY2 测试 X
+#define RESCUE_MODE_XY    2  // KEY2 测试 XY
+#define RESCUE_MODE_WEB   3  // 网页遥控
+#define RESCUE_MODE_TURN_TEST 4  // KEY2 单击启动红区搜索、粗靠近、侧向对准和最终转向
+
+#define RESCUE_MODE_REPEAT_TURN_TEST 5  // KEY2 两次单击启动，停车后通过 Ozone 重测
+#define RESCUE_MODE_GREEN_ALIGN_TEST 6  // 检出绿块后自动对准，供视觉 PID 调参
+#define RESCUE_MODE_GREEN_SELECT_TEST 7 // KEY2 启动绿块筛选、打乱或捕捉测试
+#ifndef RESCUE_MODE
+#define RESCUE_MODE RESCUE_MODE_TASK
+#endif
+
+#if RESCUE_MODE == RESCUE_MODE_WEB && !defined(RESCUE_MANUAL_CONTROL)
+#define RESCUE_MANUAL_CONTROL
+#endif
+#ifndef RESCUE_MANUAL_CONTROL
+#include "oled_hardware_i2c.h"
+#endif
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -59,7 +81,6 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-uint8_t rx_byte_imu;   // USART3 接收陀螺仪数据
 /*
  *调试用变量
  */
@@ -78,6 +99,57 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+#if RESCUE_MODE == RESCUE_MODE_TASK && !defined(RESCUE_MANUAL_CONTROL)
+static void Show_Task_Status(void)
+{
+  static const uint_least16_t *const labels[] = {
+    [TASK_WAIT_START] = u"等待启动",
+    [TASK_TURN_45] = u"转向",
+    [TASK_FORWARD] = u"定时前进",
+    [TASK_FIND_FIVE_FIRST] = u"寻找绿块",
+    [TASK_FIND_FIVE] = u"寻找下一批",
+    [TASK_CHECK_FIRST] = u"首次复检",
+    [TASK_CHECK] = u"后续复检",
+    [TASK_FIND_SAFE_SUPPLIES] = u"寻找安全区",
+    [TASK_FIND_SAFE_INJURED] = u"寻找伤员区",
+    [TASK_END] = u"任务结束",
+    [TASK_MESS_UP] = u"初始打乱",
+    [TASK_MESS_UP_ALL] = u"复检失败",
+    [TASK_SAFE_WAIT_FRAME_UP] = u"等待",
+    [TASK_RESTORE_FRONT_VIEW] = u"摄像头回正",
+    [TASK_SAFE_FORWARD] = u"定时前进",
+    [TASK_SAFE_TURN_OPPOSITE] = u"转向",
+    [TASK_SAFE_WAIT_PLACE_VIEW] = u"等待正视",
+    [TASK_SAFE_APPROACH_PLACE] = u"前后对准",
+    [TASK_SAFE_PAUSE] = u"前进后等待",
+    [TASK_SAFE_BACKWARD] = u"向后",
+  };
+  static int last_state = -1;
+  const TaskDisplayStatus status = App_Task_Get_Display_Status();
+
+  if ((int)status.state != last_state) {
+    OLED_ShowChineseLine(0U, labels[status.state]);
+    last_state = (int)status.state;
+  }
+}
+#elif !defined(RESCUE_MANUAL_CONTROL) && (RESCUE_MODE == RESCUE_MODE_X || RESCUE_MODE == RESCUE_MODE_XY)
+static void Show_Safe_Align_Test_Status(void)
+{
+  static const uint_least16_t *const labels[] = {
+    [SAFE_ALIGN_TEST_IDLE] = u"",
+    [SAFE_ALIGN_TEST_SEARCHING] = u"寻找安全区",
+    [SAFE_ALIGN_TEST_ALIGNING] = u"对准中",
+    [SAFE_ALIGN_TEST_ALIGNED] = u"已到位",
+  };
+  static SafeAlignTestStatus last_status = SAFE_ALIGN_TEST_IDLE;
+  const SafeAlignTestStatus status = App_Get_Safe_Align_Test_Status();
+
+  if (status != last_status) {
+    OLED_ShowChineseLine(0U, labels[status]);
+    last_status = status;
+  }
+}
+#endif
 
 /* USER CODE END 0 */
 
@@ -123,9 +195,18 @@ int main(void)
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
 
-  HAL_UART_Receive_IT(&huart3, &rx_byte_imu, 1);//开启串口中断
+  imu_rx.last_byte_ms = HAL_GetTick();
+  (void)App_UartRx_Arm(&imu_rx);
 
+#if RESCUE_MODE == RESCUE_MODE_GREEN_SELECT_TEST && !defined(RESCUE_MANUAL_CONTROL)
+  App_Task_Init_WithFrameAngle(SERVO1_FALL);
+  App_Green_Select_Test_Init();
+#else
   App_Task_Init();//其他的相关初始化
+#endif
+#ifndef RESCUE_MANUAL_CONTROL
+  OLED_Init();
+#endif
   /*
    * TIM1 以 1 MHz 计数并开启更新中断，供 gx_GetUs() 提供
    * 64 位微秒时间戳。TIM1 的自动重装载值为 65535，因此每次
@@ -137,10 +218,10 @@ int main(void)
    */
 
   HAL_TIM_Base_Start_IT(&htim1);
-  if (Rescue_Usart2_Start() == 0U) {
-    Error_Handler();
+  uint8_t initial_view_pending = !Rescue_Usart2_Start();
+  if (!initial_view_pending) {
+    (void)Rescue_Usart2_SendViewContext(GREEN_CAPTURE_FRONT_VIEW_ID, 0);
   }
-  (void)Rescue_Usart2_SendViewContext(1U, 0);
   App_USART1_Printf("start!\n");
 
   /* USER CODE END 2 */
@@ -149,11 +230,14 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-
+    // Set_Angle_Target(angle_yaw_target);
+    // App_Angle_Pro();
+    //PERIODIC_START(USART1,40)
+    // App_USART1_Printf("%f\n",angle_yaw);
+    //PERIODIC_END
     // PERIODIC_START(PRINT,50)
     // App_USART1_Printf("%d\n",HAL_GetTick());
     // PERIODIC_END
-
     PERIODIC_START(KEY_DETECT,20)
     App_Button_Proc();
     PERIODIC_END
@@ -161,11 +245,57 @@ int main(void)
     PERIODIC_START(Toggle_LED,500)
     HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
     PERIODIC_END
+    App_Speed_Set(speed_l_ref,speed_r_ref);
+    App_Speed_Pro();
 
-    Rescue_Usart2_Process();
+    (void)App_UartRx_Arm(&imu_rx);
+    const uint8_t camera_active = Rescue_Usart2_Process();
+    if (initial_view_pending && camera_active) {
+      (void)Rescue_Usart2_SendViewContext(GREEN_CAPTURE_FRONT_VIEW_ID, 0);
+      initial_view_pending = 0U;
+    }
     App_Vision_Update();
+#ifdef RESCUE_MANUAL_CONTROL
+    App_Manual_Process();
+#elif RESCUE_MODE == RESCUE_MODE_TURN_TEST
+    App_Key2_Turn_Test_Pro();
+#elif RESCUE_MODE == RESCUE_MODE_REPEAT_TURN_TEST
+    App_Key2_Repeat_Turn_Test_Pro();
+#elif RESCUE_MODE == RESCUE_MODE_GREEN_ALIGN_TEST
+    App_Green_Align_Test_Pro();
+#elif RESCUE_MODE == RESCUE_MODE_GREEN_SELECT_TEST
+  App_Green_Select_Test_Pro();
+#elif RESCUE_MODE == RESCUE_MODE_X || RESCUE_MODE == RESCUE_MODE_XY
+    static uint8_t safe_align_test_running = 0U;
+
+    if (key2_flag == 1) {
+      key2_flag = 0;
+      safe_align_test_running = 1U;
+    }
+
+    if (safe_align_test_running != 0U) {
+#if RESCUE_MODE == RESCUE_MODE_X
+      const uint8_t aligned = App_Align_Safe_X_Pro();
+#else
+      const uint8_t aligned = App_Align_Safe_XY_Pro();
+#endif
+      if (aligned == 1U) {
+        safe_align_test_running = 0U;
+      }
+    }
+    PERIODIC_START(Safe_Align_OLED, 100U)
+    Show_Safe_Align_Test_Status();
+    PERIODIC_END
+#elif RESCUE_MODE == RESCUE_MODE_TASK
     App_Task_Pro();
-    Rescue_Usart2_Debug_Proc();
+    PERIODIC_START(Task_OLED, 100U)
+    Show_Task_Status();
+    PERIODIC_END
+#endif
+#if !defined(RESCUE_MANUAL_CONTROL) && RESCUE_DEBUG_ENABLE
+    App_UartRx_Report(&camera_rx, "USART2");
+    App_UartRx_Report(&imu_rx, "USART3");
+#endif
 
     /* USER CODE END WHILE */
 
@@ -223,11 +353,19 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART3) {
-    IMU_PutByte(rx_byte_imu);
-    HAL_UART_Receive_IT(&huart3, &rx_byte_imu, 1);
+    const uint8_t byte = imu_rx.byte;
+    App_UartRx_ByteSeen(&imu_rx, HAL_GetTick());
+    if (huart->ErrorCode == HAL_UART_ERROR_NONE) {
+      (void)App_UartRx_Arm(&imu_rx);
+      IMU_PutByte(byte);
+    }
   } else if (huart->Instance == USART2) {
     /* USART2 的组帧和缓存由协议模块负责；这里不执行电机或舵机动作。 */
     Rescue_Usart2_RxCallback();
+#ifdef RESCUE_MANUAL_CONTROL
+  } else if (huart->Instance == USART1) {
+    App_Manual_RxCallback();
+#endif
   }
 }
 
@@ -235,6 +373,13 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
     /* ORE 等阻塞错误会结束 HAL 接收；协议模块清掉残帧并重新挂接收。 */
     Rescue_Usart2_ErrorCallback();
+  } else if (huart->Instance == USART3) {
+    IMU_bufferIdx = 0U;
+    App_UartRx_HandleError(&imu_rx);
+#ifdef RESCUE_MANUAL_CONTROL
+  } else if (huart->Instance == USART1) {
+    App_Manual_ErrorCallback();
+#endif
   }
 }
 /* USER CODE END 4 */

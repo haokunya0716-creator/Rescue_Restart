@@ -45,6 +45,8 @@ uint32_t oled_pow(uint8_t m, uint8_t n);
 void OLED_ShowNum(uint8_t x, uint8_t y, uint32_t num, uint8_t len, uint8_t sizey);
 void OLED_ShowString(uint8_t x, uint8_t y, uint8_t *chr, uint8_t sizey);
 void OLED_ShowChinese(uint8_t x, uint8_t y, uint8_t no, uint8_t sizey);
+// 从指定页开始绘制一行 16×16 任务文字，空串清除该行。
+void OLED_ShowChineseLine(uint8_t page, const uint_least16_t *text);
 void OLED_DrawBMP(uint8_t x, uint8_t y, uint8_t sizex, uint8_t sizey, uint8_t BMP[]);
 void OLED_Init(void);
 void oled_i2c_sda_unlock(void);

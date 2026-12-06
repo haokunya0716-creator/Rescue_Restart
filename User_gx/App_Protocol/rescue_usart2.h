@@ -6,9 +6,6 @@
 
 #define RESCUE_VISION_TIMEOUT_MS 500U
 
-#define RESCUE_DEBUG_ENABLE     1U   /* 1：串口1报告接收超时；0：关闭该提示，视觉接收不受影响。 */
-#define RESCUE_RX_TIMEOUT_MS    10000U /* 串口2连续多久未收到任何字节时打印uart_error，单位ms；收到任意字节重新计时。 */
-
 /* MX_USART2_UART_Init() 后调用一次，开始 USART2 单字节中断接收。 */
 uint8_t Rescue_Usart2_Start(void);
 
@@ -22,12 +19,7 @@ void Rescue_Usart2_ErrorCallback(void);
  * 主循环每次迭代都调用：处理视觉帧并更新最新场景缓存。
  * 不执行动作、不运行闭环、不发送逐帧 ACK；动作由 STM32 业务层决定。
  */
-void Rescue_Usart2_Process(void);
-
-/* 主循环在Process之后调用：仅在断流10秒时报告一次uart_error，不打印相机内容。
- * 超时按任意字节判断，与协议解析成败无关；不在接收中断中打印。
- */
-void Rescue_Usart2_Debug_Proc(void);
+uint8_t Rescue_Usart2_Process(void); /* 接收已挂起或本轮重启成功时返回 1。 */
 
 /* 通用帧发送接口，主要用于状态上报或联调；成功返回 1。 */
 uint8_t Rescue_Usart2_SendFrame(const RescueFrame *frame);
@@ -45,6 +37,7 @@ typedef struct {
 
 typedef struct {
     uint8_t object_count;
+    uint16_t view_id; /* 本次有效场景的视角编号，与 objects 来自同一帧。 */
     AppVisionObject objects[RESCUE_MAX_OBJECTS];
 } AppVisionData;
 

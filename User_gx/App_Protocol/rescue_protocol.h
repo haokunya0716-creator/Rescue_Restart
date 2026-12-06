@@ -45,14 +45,14 @@ typedef enum {
     RESCUE_OBJECT_RED_SAFE_ZONE = 5,  /* 红方安全区整体，分区未知 */
     RESCUE_OBJECT_BLUE_SAFE_ZONE = 6, /* 蓝方安全区整体，分区未知 */
     RESCUE_OBJECT_START_ZONE = 7,
-    RESCUE_OBJECT_OBSTACLE = 8,
+    RESCUE_OBJECT_SAFE_ZONE_DIVIDER = 8, /* 安全区中间黑色分割线 */
     RESCUE_OBJECT_ROBOT = 9,
     /* 分区单独上报；坐标和检测框对应分区本身，不是整个安全区。 */
     RESCUE_OBJECT_RED_SUPPLY_ZONE = 10,    /* 红方物资放置区 */
     RESCUE_OBJECT_RED_CASUALTY_ZONE = 11,  /* 红方伤员放置区 */
     RESCUE_OBJECT_BLUE_SUPPLY_ZONE = 12,   /* 蓝方物资放置区 */
-    RESCUE_OBJECT_BLUE_CASUALTY_ZONE = 13, /* 蓝方伤员放置区 */
-    RESCUE_OBJECT_SAFE_ZONE_DIVIDER = 14  /* 安全区中间黑色分割线 */
+    RESCUE_OBJECT_BLUE_CASUALTY_ZONE = 13  /* 蓝方伤员放置区 */
+    /* 14 保留，未分配。 */
 } RescueObjectType;
 
 #define RESCUE_SCENE_IMAGE_VALID  0x01U

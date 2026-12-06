@@ -176,7 +176,7 @@ static float App_Motor_PIDComputeAngle(PID_TypeDef *PID, float err)
         float err_delta = App_Motor_AngleError(err, PID->err_k_1); // 相邻两次的环形误差变化量
         err_dev = err_delta / deltaT;
 
-        if(fabsf(err) < 15.0f){
+        if(fabsf(err) < 40.0f){
             err_int = PID->err_int_k_1 + (err + PID->err_k_1) * deltaT * 0.5f;
         }else {
             err_int = 0.0f;
@@ -246,7 +246,7 @@ void App_Motor_Init(void)
     PID_Init(&pid_position_mid, 0.0f, 0.0f, 0.0f);
     PID_LimitConfig(&pid_position_mid, 70.0f, -70.0f);
 
-    PID_Init(&pid_angle_yaw, 0.9f, 0.0f, 0.0f);
+    PID_Init(&pid_angle_yaw, 1.2f, 0.3f, 0.0f);
     /*
      * 当前角度环使用 Kp=0.9、Ki=0、Kd=0，后续可以根据小车响应继续调参。
      */
@@ -318,6 +318,10 @@ void Set_Angle_SP(float angle_ref)
     PID_Reset(&pid_angle_yaw);
 
     App_Motor_TurnBegin();
+    // 半圈的两条路径等长，使用相对目标的符号，避免舍入误差改变转向方向。
+    if (fabsf(angle_ref) == 180.0f) {
+        turn_error = angle_ref;
+    }
 
     motor_angle_done = 0;
 }
@@ -403,7 +407,7 @@ void Set_Position_Angle_SP(float position_ref, float angle_ref)
  */
 uint8_t App_Angle_Pro(void)
 {
-    App_Angle_Pro_Limited(4.0f, 0.0f);
+    App_Angle_Pro_Limited(1.5f, 2.0f);
 
     return motor_angle_done;
 }

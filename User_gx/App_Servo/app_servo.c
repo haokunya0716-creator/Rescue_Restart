@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stddef.h>
 
+#include "App_Task.h"
 #include "tim.h"
 
 Servo_t servo_1;//夹爪舵机
@@ -20,11 +21,11 @@ Servo_t servo_2;//摄像头pitch舵机
 Servo_t servo_3;//摄像头yaw舵机
 
 static uint32_t Servo_angle_Compute(float angle_target);
-//
-//@brief: 初始化函数
-//
-void App_Servo_Init(void) {
-
+/**
+ * @brief 初始化前框及摄像头舵机，在开启 PWM 前加载各路目标角。
+ * @param front_frame_deg 前框初始角度，单位度，范围 0～180。
+ */
+void App_Servo_Init(float front_frame_deg) {
     servo_1.htim = &htim5;
     servo_1.Channel = TIM_CHANNEL_1;
 
@@ -34,10 +35,10 @@ void App_Servo_Init(void) {
     servo_3.htim = &htim5;
     servo_3.Channel = TIM_CHANNEL_3;
 
-    /* 先加载两路初始脉宽，再开启输出，避免先输出零脉宽。 */
-    App_Servo_SetAngle(&servo_1, 120.0f);
-    App_Servo_SetAngle(&servo_2, 48.0f);
-    App_Servo_SetAngle(&servo_3, 95.0f);
+    /* 先加载各路初始脉宽，再开启输出，避免先输出零脉宽。 */
+    App_Servo_SetAngle(&servo_1, front_frame_deg);
+    App_Servo_SetAngle(&servo_2, SERVO2_FIND);
+    App_Servo_SetAngle(&servo_3, BASIC_SERVO_3_DEG);
     HAL_TIM_PWM_Start(servo_1.htim, servo_1.Channel);
     HAL_TIM_PWM_Start(servo_2.htim, servo_2.Channel);
     HAL_TIM_PWM_Start(servo_3.htim, servo_3.Channel);
@@ -66,7 +67,7 @@ void App_Servo_SetAngle(Servo_t *servo, float angle) {
 
     ccr = Servo_angle_Compute(angle);
     __HAL_TIM_SET_COMPARE(servo->htim, servo->Channel, ccr);
-    servo->Angle = angle; // 上电初始化也经过本接口：前框180°、摄像头75°。
+    servo->Angle = angle; // 保存与实际写入 PWM 一致的目标角。
 }
 
 static uint32_t Servo_angle_Compute(float angle_target) {

@@ -27,6 +27,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 # Core project settings
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
+option(RESCUE_MANUAL_CONTROL "Build the USART1 manual driving firmware" OFF)
 
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
@@ -72,6 +73,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
         User_gx/Src/app_encoder.c
         User_gx/Src/app_pwm.c
         User_gx/Src/app_usart.c
+        User_gx/Src/app_uart_rx.c
         User_gx/Src/gx_delay.c
         User_gx/Src/JY901S.c
         User_gx/Src/irqHandlers.c
@@ -99,6 +101,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
         App_Task/App_Task.c
         App_Task/App_Task.h
+        App_Task/App_Assist.c
+        App_Task/App_Assist.h
+        App_Task/App_BlockTrack.c
+        App_Task/App_BlockTrack.h
 )
 
 # Add include paths
@@ -125,12 +131,33 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
 )
 
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE User_gx/App_Manual/app_manual.c)
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE User_gx/App_Manual)
+
+if(RESCUE_MANUAL_CONTROL)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE RESCUE_MANUAL_CONTROL)
+endif()
+
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
+
+add_library(app_block_crowd STATIC
+    App_Task/App_BlockCrowd.c
+    App_Task/App_BlockCrowd.h
+)
+target_include_directories(app_block_crowd PUBLIC App_Task User_gx/App_Protocol)
+target_include_directories(app_block_crowd PRIVATE User_gx/App_Motor User_gx/App_Servo)
+target_link_libraries(app_block_crowd PRIVATE stm32cubemx)
+
+# 保留独立判定函数及其引用的阈值，供 Debug ELF 中的 Ozone 调参使用。
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
+    "$<$<CONFIG:Debug>:LINKER:--undefined=App_Is_Block_Pair_Crowded>"
+)
 
 # Add linked libraries
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
+    app_block_crowd
 
     # Add user defined libraries
 )

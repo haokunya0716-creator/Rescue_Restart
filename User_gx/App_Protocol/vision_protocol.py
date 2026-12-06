@@ -25,13 +25,13 @@ OBJECT_DANGER = 4
 OBJECT_RED_SAFE_ZONE = 5   # 安全区整体，尚未区分物资区和伤员区
 OBJECT_BLUE_SAFE_ZONE = 6
 OBJECT_START_ZONE = 7
-OBJECT_OBSTACLE = 8
+OBJECT_SAFE_ZONE_DIVIDER = 8  # 安全区中间黑色分割线
 OBJECT_ROBOT = 9
 OBJECT_RED_SUPPLY_ZONE = 10
 OBJECT_RED_CASUALTY_ZONE = 11
 OBJECT_BLUE_SUPPLY_ZONE = 12
 OBJECT_BLUE_CASUALTY_ZONE = 13
-OBJECT_SAFE_ZONE_DIVIDER = 14  # 安全区中间黑色分割线
+# 14 保留，未分配。
 
 
 @dataclass(frozen=True)
@@ -78,7 +78,7 @@ def encode_scene(*, sequence, frame_id, capture_ms, view_id, image_width,
             if obj.track_id in ids:
                 raise ValueError("duplicate track ID")
             ids.add(obj.track_id)
-        if not 0 <= obj.type <= OBJECT_SAFE_ZONE_DIVIDER:
+        if not OBJECT_UNKNOWN <= obj.type <= OBJECT_BLUE_CASUALTY_ZONE:
             raise ValueError("invalid type")
         if not 0 < obj.width <= image_width or not 0 < obj.height <= image_height:
             raise ValueError("invalid box size")

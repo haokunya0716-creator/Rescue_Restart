@@ -1,7 +1,6 @@
 #include "rescue_usart2.h"
 
-#include "app_usart.h"
-#include "usart.h"
+#include "app_uart_rx.h"
 
 #define RESCUE_RX_QUEUE_SIZE        4U
 #define RESCUE_INTERBYTE_TIMEOUT_MS 20U
@@ -15,26 +14,21 @@ typedef struct {
 } RescueReceivedFrame;
 
 static RescueParser parser;
-static uint8_t rx_byte;
 static RescueReceivedFrame queue[RESCUE_RX_QUEUE_SIZE];
 static volatile uint8_t head;
 static volatile uint8_t tail;
 static volatile uint8_t count;
-static volatile uint8_t rx_active;
 static volatile uint32_t dropped_count;
 static volatile uint32_t parse_error_count;
 static uint32_t bad_data_count;
-static volatile uint32_t last_byte_ms; // 接收中断逐字节更新，主循环据此判断断流，不依赖解析结果。
 static uint32_t last_link_ms;
 static uint8_t link_seen;
 static RescueScene latest_scene;
 static uint8_t scene_seen;
 
-static uint8_t debug_timeout_reported; // 一次断流只报告一次，恢复收到字节后允许再次报告。
-
 uint8_t Rescue_Usart2_Start(void)
 {
-    if (rx_active != 0U) {
+    if (huart2.RxState == HAL_UART_STATE_BUSY_RX) {
         return 1U;
     }
     Rescue_ParserInit(&parser);
@@ -46,14 +40,9 @@ uint8_t Rescue_Usart2_Start(void)
     bad_data_count = 0U;
     link_seen = 0U;
     scene_seen = 0U;
-    debug_timeout_reported = 0U;
-    last_byte_ms = HAL_GetTick();
-    last_link_ms = last_byte_ms;
-    if (HAL_UART_Receive_IT(&huart2, &rx_byte, 1U) != HAL_OK) {
-        return 0U;
-    }
-    rx_active = 1U;
-    return 1U;
+    camera_rx.last_byte_ms = HAL_GetTick();
+    last_link_ms = camera_rx.last_byte_ms;
+    return App_UartRx_Arm(&camera_rx);
 }
 
 /* 只在主循环发送；数据流无需逐帧 ACK 或重发。 */
@@ -62,9 +51,12 @@ uint8_t Rescue_Usart2_SendFrame(const RescueFrame *frame)
     uint8_t bytes[RESCUE_MAX_FRAME_SIZE];
     size_t length = Rescue_Encode(frame, bytes, sizeof(bytes));
 
-    if (length == 0U ||
-        HAL_UART_Transmit(&huart2, bytes, (uint16_t)length,
+    if (length == 0U) {
+        return 0U;
+    }
+    if (HAL_UART_Transmit(&huart2, bytes, (uint16_t)length,
                           RESCUE_UART_TX_TIMEOUT_MS) != HAL_OK) {
+        App_UartRx_TxFailed(&camera_rx);
         return 0U;
     }
     return 1U;
@@ -91,16 +83,19 @@ void Rescue_Usart2_RxCallback(void)
 {
     static RescueFrame frame;
     RescueParseResult result;
-    uint8_t byte = rx_byte;
+    uint8_t byte = camera_rx.byte;
     uint32_t now_ms = HAL_GetTick();
+    uint32_t gap_ms = now_ms - camera_rx.last_byte_ms;
 
-    if (HAL_UART_Receive_IT(&huart2, &rx_byte, 1U) != HAL_OK) {
-        rx_active = 0U;
+    App_UartRx_ByteSeen(&camera_rx, now_ms);
+    if (huart2.ErrorCode != HAL_UART_ERROR_NONE) {
+        /* HAL 随后进入 ErrorCallback；此处重挂会抹掉出错原因。 */
+        return;
     }
-    if ((uint32_t)(now_ms - last_byte_ms) > RESCUE_INTERBYTE_TIMEOUT_MS) {
+    (void)App_UartRx_Arm(&camera_rx);
+    if (gap_ms > RESCUE_INTERBYTE_TIMEOUT_MS) {
         Rescue_ParserInit(&parser);
     }
-    last_byte_ms = now_ms;
     result = Rescue_ParserFeed(&parser, byte, &frame);
     if (result == RESCUE_PARSE_ERROR) {
         parse_error_count++;
@@ -122,14 +117,8 @@ void Rescue_Usart2_RxCallback(void)
 /* UART 错误可能终止 HAL 接收；丢弃不完整帧后立即尝试恢复。 */
 void Rescue_Usart2_ErrorCallback(void)
 {
-    HAL_StatusTypeDef status;
-
     Rescue_ParserInit(&parser);
-    rx_active = 0U;
-    status = HAL_UART_Receive_IT(&huart2, &rx_byte, 1U);
-    if (status == HAL_OK || huart2.RxState != HAL_UART_STATE_READY) {
-        rx_active = 1U;
-    }
+    App_UartRx_HandleError(&camera_rx);
 }
 
 static uint8_t Rescue_Usart2_Pop(RescueReceivedFrame *out)
@@ -148,16 +137,13 @@ static uint8_t Rescue_Usart2_Pop(RescueReceivedFrame *out)
     return 1U;
 }
 
-void Rescue_Usart2_Process(void)
+uint8_t Rescue_Usart2_Process(void)
 {
     /* 主循环单调用者，静态工作区避免大场景结构体占用嵌套中断栈。 */
     static RescueReceivedFrame received;
     static RescueScene scene;
 
-    if (rx_active == 0U &&
-        HAL_UART_Receive_IT(&huart2, &rx_byte, 1U) == HAL_OK) {
-        rx_active = 1U;
-    }
+    const uint8_t active = App_UartRx_Arm(&camera_rx);
     while (Rescue_Usart2_Pop(&received) != 0U) {
         /* 用 ISR 的收帧时间判断年龄，主循环积压不能使旧图像变新。 */
         if ((uint32_t)(HAL_GetTick() - received.received_ms) >=
@@ -200,26 +186,7 @@ void Rescue_Usart2_Process(void)
             break;
         }
     }
-}
-
-// @简介：主循环检查串口2断流，仅通过串口1报告接收超时，不打印相机内容。
-// @说明：连续10秒无任何字节时报告一次uart_error；收到任意字节后重新计时。
-void Rescue_Usart2_Debug_Proc(void)
-{
-    uint32_t last_rx_ms = last_byte_ms; // 先读接收时间再取当前时间，避免中断更新产生“未来时间”。
-    uint32_t now_ms = HAL_GetTick();
-
-    if (RESCUE_DEBUG_ENABLE == 0U) {
-        return;
-    }
-    if ((uint32_t)(now_ms - last_rx_ms) >= RESCUE_RX_TIMEOUT_MS) {
-        if (debug_timeout_reported == 0U) {
-            App_USART1_Printf("uart_error\r\n");
-            debug_timeout_reported = 1U;
-        }
-        return;
-    }
-    debug_timeout_reported = 0U; // 已恢复接收，允许下次断流时再次报告。
+    return active;
 }
 
 uint8_t Rescue_Usart2_GetScene(RescueScene *out)
@@ -253,6 +220,7 @@ void App_Vision_Update(void)
             .height = object->height
         };
     }
+    app_vision.view_id = scene.view_id;
     app_vision.object_count = scene.object_count;
 }
 

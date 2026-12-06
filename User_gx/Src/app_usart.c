@@ -20,6 +20,7 @@ extern UART_HandleTypeDef huart2;
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
 #define APP_USART_FORMAT_BUFFER_SIZE 128U
+#define APP_USART1_TX_TIMEOUT_MS     30U
 #define APP_USART_USB_QUEUE_DEPTH    8U
 #define APP_USART_USB_MESSAGE_SIZE   128U
 
@@ -54,7 +55,8 @@ void App_USART1_Printf(const char* Format, ...)
 
     va_end(argptr);
 
-    HAL_UART_Transmit(&huart1, (uint8_t *)format_buffer, strlen(format_buffer), HAL_MAX_DELAY);
+    (void)HAL_UART_Transmit(&huart1, (uint8_t *)format_buffer, strlen(format_buffer),
+                            APP_USART1_TX_TIMEOUT_MS);
 }
 
 //

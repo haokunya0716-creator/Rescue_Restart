@@ -1,6 +1,7 @@
 #include "oled_hardware_i2c.h"
 #include "oledfont.h"
 #include "i2c.h"
+#include <string.h>
 
 
 void delay_ms(uint32_t ms)
@@ -63,6 +64,15 @@ void oled_i2c_sda_unlock(void)
     MX_I2C1_Init();
 }
 
+static HAL_StatusTypeDef OLED_Transmit(uint8_t *data, uint16_t length)
+{
+    HAL_StatusTypeDef status = HAL_I2C_Master_Transmit(&hi2c1, OLED_I2C_ADDRESS, data, length, 10);
+    if (status != HAL_OK) {
+        oled_i2c_sda_unlock();
+    }
+    return status;
+}
+
 // 发送一个字节到 OLED
 // mode: 0 表示命令; 1 表示数据
 void OLED_WR_Byte(uint8_t dat, uint8_t mode)
@@ -80,14 +90,7 @@ void OLED_WR_Byte(uint8_t dat, uint8_t mode)
         buf[1] = dat;
     }
 
-    // 调用 STM32 HAL 硬件 I2C 发送 (超时时间设为 10ms)
-    HAL_StatusTypeDef status = HAL_I2C_Master_Transmit(&hi2c1, OLED_I2C_ADDRESS, buf, 2, 10);
-    
-    // 如果发送超时或总线报错，执行解锁程序恢复总线
-    if(status != HAL_OK)
-    {
-        oled_i2c_sda_unlock();
-    }
+    (void)OLED_Transmit(buf, sizeof(buf));
 }
 
 //反显函数
@@ -138,16 +141,27 @@ void OLED_Display_Off(void)
     OLED_WR_Byte(0XAE, OLED_CMD);  //DISPLAY OFF
 }
 	 
+static HAL_StatusTypeDef OLED_WritePage(uint8_t page, uint8_t data[OLED_WIDTH + 1U])
+{
+    uint8_t cursor[] = {0x00, 0xB0U + page, 0x10, OLED_COLUMN_OFFSET};
+    const HAL_StatusTypeDef status = OLED_Transmit(cursor, sizeof(cursor));
+    if (status != HAL_OK) {
+        return status;
+    }
+
+    data[0] = 0x40;
+    return OLED_Transmit(data, OLED_WIDTH + 1U);
+}
+
 //清屏函数
 void OLED_Clear(void)  
 {  
-    uint8_t i, n;		    
-    for(i = 0; i < OLED_PAGE_COUNT; i++)
-    {  
-        // 清屏与文字、图片共用列偏移，覆盖实际可见的全部 128 列。
-        OLED_Set_Pos(0, i);
-        for(n = 0; n < OLED_WIDTH; n++) OLED_WR_Byte(0, OLED_DATA);
-    } 
+    uint8_t data[OLED_WIDTH + 1U] = {0};
+    for (uint8_t page = 0; page < OLED_PAGE_COUNT; ++page) {
+        if (OLED_WritePage(page, data) != HAL_OK) {
+            break;
+        }
+    }
 }
 
 //显示字符
@@ -220,6 +234,28 @@ void OLED_ShowChinese(uint8_t x, uint8_t y, uint8_t no, uint8_t sizey)
         if(sizey == 16) OLED_WR_Byte(Hzk[no][i], OLED_DATA);
         else return;
     }				
+}
+
+void OLED_ShowChineseLine(uint8_t page, const uint_least16_t *text)
+{
+    if (page + 1U >= OLED_PAGE_COUNT) {
+        return;
+    }
+
+    uint8_t data[2][OLED_WIDTH + 1U] = {{0}};
+    for (uint8_t col = 0; col < OLED_WIDTH && *text != 0; col += 16U, ++text) {
+        for (size_t i = 0; i < sizeof(oled_task_glyphs) / sizeof(oled_task_glyphs[0]); ++i) {
+            if (oled_task_glyphs[i].character == *text) {
+                memcpy(&data[0][col + 1U], oled_task_glyphs[i].pixels, 16U);
+                memcpy(&data[1][col + 1U], oled_task_glyphs[i].pixels + 16U, 16U);
+                break;
+            }
+        }
+    }
+
+    if (OLED_WritePage(page, data[0]) == HAL_OK) {
+        (void)OLED_WritePage(page + 1U, data[1]);
+    }
 }
 
 //显示图片

@@ -18,7 +18,7 @@ extern Servo_t servo_2; /* 摄像头 pitch：TIM5_CH2 / PA1 */
 extern Servo_t servo_3; /* 摄像头 yaw：TIM5_CH3 / PA2 */
 
 /* MX_TIM5_Init()后调用一次，前框初始化180°、摄像头75°。 */
-void App_Servo_Init(void);
+void App_Servo_Init(float front_frame_deg);
 
 /* 初始化后调用；角度限幅到 0～180°，写入 PWM 后同步更新 servo->Angle。
  * 无效指针、通道或非有限角度不写寄存器，也不改变保存的角度。

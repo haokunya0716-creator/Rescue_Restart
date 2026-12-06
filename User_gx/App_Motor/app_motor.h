@@ -17,7 +17,7 @@ void App_PID_Reset(void);
 /* 停止位置和角度控制，并清零对应输出状态。 */
 void App_Position_Angle_Reset(void);
 
-/* angle_ref 为相对当前角度的变化量，正方向按 angle_yaw 的定义。 */
+/* angle_ref 为相对当前角度的变化量，单位度，±180° 时按参数符号选择转向。 */
 void Set_Angle_SP(float angle_ref);
 
 /* angle_target 为陀螺仪坐标系下的绝对目标角度，单位：度。 */

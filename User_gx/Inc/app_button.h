@@ -18,6 +18,10 @@ extern int key3_flag;
 
 void App_Button_Init(void);
 void App_Button_Proc(void);
+uint8_t App_Button_TakeKey2Press(void);
+
+/* 返回最近一次 KEY2 消抖确认按下时采集的校准航向，单位为度。确认单击后读取。 */
+float App_Button_Key2PressedYaw(void);
 
 
 #endif /* INC_APP_BUTTON_H_ */

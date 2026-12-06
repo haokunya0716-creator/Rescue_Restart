@@ -3,66 +3,117 @@
 //
 
 #ifndef INTELLIGENT_RESCUE_APP_TASK_H
-#define INTELLIGENT_RESCUE_APP_TASK_H
+#define INTELLIGENT_RESCUE_APP_TASK_H // 头文件包含保护，避免重复声明。
 
 #include "rescue_usart2.h"
 
 //这个文件用来存放一些任务相关的宏定义和函数,以及逻辑代码
 
-//任务所处的状态：
+/* 主任务状态。App_Task_Pro() 每轮按当前状态执行一步，并在满足条件时切换。 */
 typedef enum
 {
-    TASK_WAIT_START,  // 等待按键启动
-    TASK_TURN_45,     // 右转 45°
-    TASK_FORWARD,     // 定时前进
-    TASK_FIND_FIVE_FIRST, //第一次寻找绿色物块
-    TASK_FIND_FIVE,    //寻找物块并框住
-    TASK_CHECK_FIRST,  //第一次复检
-    TASK_CHECK,        //后续复检
-    TASK_FIND_SAFE_SUPPLIES, //寻找物资放置区
-    TASK_FIND_SAFE_INJURED, //寻找伤员放置区
-    TASK_END,  //成功找到物块并放入安全区
-    TASK_MESS_UP, // 初始时打乱物块
-    TASK_MESS_UP_ALL //后续打乱物块
+    TASK_WAIT_START,          // 上电等待 KEY2 单击，确认后设置转向目标。
+    TASK_TURN_45,             // 执行角度闭环，到位后记录定时前进的起点。
+    TASK_FORWARD,             // 按起步航向直行，到时停车并开始打乱。
+    TASK_FIND_FIVE_FIRST,     // 首趟绿块搜索、观察和捕捉。
+    TASK_FIND_FIVE,           // 后续寻块和落框状态，待接入任务流程。
+    TASK_CHECK_FIRST,         // 前框落下后低头复检，最多检查 10 张有效帧，累计 5 帧合格即通过。
+    TASK_CHECK,               // 后续批次的复检状态，复检动作待实现。
+    TASK_FIND_SAFE_SUPPLIES,  // 首次复检通过后搜索红区，对准物资放置位置。
+    TASK_FIND_SAFE_INJURED,    // 搜索同一红区，对准伤员放置位置，入口待后续复检接入。
+    TASK_END,                 // 放置后定时后退已完成，保持停车。
+    TASK_MESS_UP,              // 原地对准区外物块中位 X，再前进、后退、左转、前进和后退。
+    TASK_MESS_UP_ALL,          // 首次复检失败后的抬框、后退、落框及可选打乱。
+    TASK_SAFE_WAIT_FRAME_UP,   // 放置 Y 到位后已下发抬框，停车等待舵机动作。
+    TASK_RESTORE_FRONT_VIEW,   // 首次复检通过后停车等待镜头回正。
+    TASK_SAFE_FORWARD,         // 抬框等待结束后定时直行。
+    TASK_SAFE_TURN_OPPOSITE,   // 横向对准后保持落框，转到初始航向的对面。
+    TASK_SAFE_WAIT_PLACE_VIEW, // 转向后停车，等待相机回正和放置正视画面。
+    TASK_SAFE_APPROACH_PLACE,  // 保持落框，按红区 Y 前进或倒车。
+    TASK_SAFE_PAUSE,           // 放置后前进结束，停车等待再后退。
+    TASK_SAFE_BACKWARD         // 放置后定时后退。
 } TaskState;
 
-//寻找物块分的逻辑，分别为第一次寻找和后续寻找
+typedef struct {
+    TaskState state;
+} TaskDisplayStatus;
+
+/* App_Find() 根据搜索模式调用对应的找块流程。 */
 typedef enum {
-    FIND_FIRST_GREEN,  // 首趟，选择横向最接近对准位置的绿块
-    FIND_NORMAL        // 后续，按当前比赛规则选择允许转运的目标
+    FIND_FIRST_GREEN,  // 首趟只筛选普通绿块，优先选择中心 X 最接近对准位置的一块。
+    FIND_NORMAL        // 后续搜索模式，目标筛选和转运流程待实现。
 } FindMode;
 
-//寻找物块时的步骤
+/* 找块流程内部的子阶段，在主任务仍处于搜索状态时跨主循环保留。 */
 typedef enum {
-    FIND_ROTATE_SEARCH,  // 原地旋转寻找
-    FIND_ALIGN,          // 找到后原地对准
-    FIND_APPROACH,       // 边前进边纠偏
-    FIND_LOWER_FRAME     // 靠近到位后落框
+    FIND_ROTATE_SEARCH,  // 没有可用绿块时原地旋转，找到后从 X 对准开始。
+    FIND_ALIGN,          // 只对准目标 X，横向到位停车后进入 XY 靠近。
+    FIND_APPROACH,       // 使用目标 X、Y 调整轮速，两轴都到位后停车。
+    FIND_LOWER_FRAME     // 预留落框子阶段。当前首次搜索在 XY 到位的同一轮下发落框角度。
 } FindState;
 
 
-#define TASK_FORWARD_TIME 1.0f * 1e3  //向前直行时间 ，单位->ms
-#define SERVO1_FALL 20.0f //舵机落下的角度
-#define SERVO1_UP 130.0f  //舵机抬起的角度
+#define TASK_FORWARD_TIME 2000U // 起步转向到位后沿设定航向直行的时长，单位 ms。
+#define SERVO1_FALL 15.0f // 前框落下的舵机目标角，单位度，用于起步打乱和首次抓块。
+#define SERVO1_UP 130.0f // 前框抬起的舵机目标角，单位度，用于初始化、捕捉前、复检失败和放置 Y 到位。
 
-#define SERVO2_FIND 48.0f  //摄像头正常抬起的角度
-#define SERVO2_CHECK 20.0f  //摄像头复检的角度
+#define SERVO2_FIND 48.0f // 摄像头正视寻找目标时的俯仰舵机角，单位度，初始化和复检结束时下发。
+#define SERVO2_CHECK 20.0f // 摄像头低头观察前框内物品时的俯仰舵机角，单位度。
 
-#define CHECK_MIN_X 420    //复检时前框内x，y的范围
-#define CHECK_MAX_X 840    //复检时前框内x，y的范围
-#define CHECK_MIN_Y 220   //复检时前框内x，y的范围
-#define CHECK_MAX_Y 300   //复检时前框内x，y的范围
+#define SAFE_SIDE_SERVO_DEG 180.0f // 镜头朝车身右侧时的偏航舵机设定角，单位度。
+#define BASIC_SERVO_3_DEG 95.0f // 镜头朝车身前方时的偏航舵机设定角，单位度。
 
-void App_Task_Init(void);//初始化各种参数的代码
-void App_Task_Pro(void);//任务进行
+#define CHECK_SERVO_DOWN 500U // 下发摄像头低头角度后，到开始收集复检帧前的等待时间，单位 ms。
+#define CHECK_FRAME_TIMEOUT_MS 500U // 低头等待结束后，收集有效复检帧的最长时间，单位 ms。
 
-uint8_t App_Find(FindMode mode);  // 首次搜索返回 1 表示已停车并下发落框角度
+// 低头复检画面中的前框范围。使用检测中心坐标判断是否在框内，含边界。
+#define CHECK_MIN_X 420 // 复检时前框内检测中心 cx 的下界，单位 px，含边界。
+#define CHECK_MAX_X 860 // 复检时前框内检测中心 cx 的上界，单位 px，含边界。
+#define CHECK_MIN_Y 220 // 复检时前框内检测中心 cy 的下界，单位 px，含边界。
+#define CHECK_MAX_Y 650 // 复检时前框内检测中心 cy 的上界，单位 px，含边界。
 
-// 从当前帧选一块绿块，返回该条目的指针。无绿块时返回 NULL。
+#define FIND_SAFE_Y 240.0f // 正视粗靠近安全区时，红区检测框中心 cy 的目标值，单位 px。
+#define FIND_SAFE_X 622.0f // 正视筛选和对准安全区时，红区检测框中心 cx 的目标值，单位 px。
+// 对准安全区时允许的最大误差，以检测框中心和正视目标坐标的差值判断。
+
+
+#define FIND_SAFE_ERR_MAX_X  50 // 原地对准和粗靠近时，cx 偏离目标 X 的双向容差，单位 px，含边界。
+#define FIND_SAFE_ERR_MIN_Y  37.5 // 粗靠近时，cy 偏离目标 Y 的双向容差，单位 px，含边界。
+#define SAFE_ALIGN_TARGET_TYPE RESCUE_OBJECT_RED_SAFE_ZONE // 正视找区、右视红区对准和放置 Y 判定使用的类别，红色安全区整体（type=5）。
+
+/* 首次复检单次调用的返回值，供正式任务和绿块测试判断要继续等待还是收尾。 */
+typedef enum {
+    FIRST_CHECK_PENDING, // 等待摄像头，或合格帧不足 5 张且仍可继续收帧。
+    FIRST_CHECK_PASSED,  // 单绿合格帧累计至少 5 张，且多物品帧已不能达到 5 张。
+    FIRST_CHECK_FAILED,  // 达到收帧上限或超时，两个计数都不足 5 张。
+    FIRST_CHECK_FAILED_MULTI_ITEM, // 累计 5 张有效帧确认框内有至少两块比赛物块。
+} FirstCheckResult;
+
+FirstCheckResult App_Check_First_Pro(uint16_t front_view_id);
+
+void App_Task_Init(void);// 底层外设初始化后调用一次，设置驱动、控制器、舵机和按键初始状态。
+void App_Task_Init_WithFrameAngle(float front_frame_deg);
+void App_Task_Pro(void);// 主循环更新视觉后调用一次，输出状态日志并推进当前任务。
+TaskDisplayStatus App_Task_Get_Display_Status(void); // 读取 OLED 所需的任务状态。
+
+uint8_t App_Find(FindMode mode);  // 分派首趟或后续搜索。首趟返回 1 表示已停车并下发落框角度。
+
+// 从当前帧选中心 X 最接近 X_CENTER 的普通绿块。返回帧内条目的只读指针，无绿块时返回 NULL。
 const AppVisionObject *App_Select_First_Green(const AppVisionData *vision);
 
+/* 按类别选中心 X 最接近目标的条目，同距取列表靠前者。 */
+const AppVisionObject *App_Select_Find_Target(const AppVisionData *vision, uint8_t type, float target_x);
 
-uint8_t App_Find_First_Pro(void);//第一次寻找，0：仍在运行，1：已停车并下发落框角度
+/* 每轮对准 X。target 为 NULL 时原地搜索，到位停车返回 1。 */
+uint8_t App_Find_Target_X_Pro(const AppVisionObject *target, float target_x, float max_x_error);
 
-uint8_t App_Find_Pro(void);//后续寻找 0：仍在运行，1：已接近到位并停车
+/* 按搜索、对 X、XY 靠近的顺序推进，靠近时使用传入的 Y 比例系数和基础速度上限。 */
+uint8_t App_Find_Target_XY_Pro(FindState *state, const AppVisionObject *target, float target_x,
+                               float target_y, float max_x_error, float max_y_error,
+                               float y_kp, float max_base_speed);
+
+
+uint8_t App_Find_First_Pro(void);// 每轮推进首次搜索。0 表示仍在找块或对准，1 表示已停车并下发落框角度。
+
+uint8_t App_Find_Pro(void);// 后续搜索预留入口。实现后用 0 表示仍在寻找，1 表示已接近到位并停车。
 #endif //INTELLIGENT_RESCUE_APP_TASK_H

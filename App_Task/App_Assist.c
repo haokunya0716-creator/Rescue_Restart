@@ -28,7 +28,14 @@
 #define SAFE_SIDE_VIEW_YAW (-900) // 协议里的侧视目标，相对车头向右 90°，单位 0.1°。
 
 #define GREEN_SELECT_Y_PRIORITY_BAND_PX 15.0f // 初选时允许比本帧最小 Y 偏差多出的像素数，含端点。
+#define GREEN_SELECT_TRACK_X_TOL_PX 120.0f // 筛选测试相对上一次成功关联中心的 X 容差，单位 px。
+#define GREEN_SELECT_TRACK_Y_TOL_PX 80.0f // 筛选测试相对上一次成功关联中心的 Y 容差，单位 px。
 #define GREEN_SELECT_SERVO_SETTLE_MS 500U // 前框抬落及复检后镜头回正的稳定等待时间，单位 ms。
+#define GREEN_SELECT_GREEN_SCORE 5U
+#define GREEN_SELECT_INJURED_SCORE 15U
+#define GREEN_SELECT_RECHECK_REVERSE_SPEED_CM_S 30.0f
+#define GREEN_SELECT_RECHECK_REVERSE_MS 600U
+#define GREEN_SELECT_SIMULATE_PLACE_MS 3000U
 
 /* 安全区对准的子状态，任务函数在主循环中逐轮推进。 */
 typedef enum {
@@ -127,11 +134,14 @@ static uint8_t App_Test_Align_X_With_Heading(uint8_t type, float target_x) {
 }
 #endif
 
+volatile float turn_test_approach_y_kp = APPROACH_DEFAULT_Y_KP; // 正视粗靠近的 Y 比例系数，单位 (cm/s)/px。
+
+static uint8_t App_Align_Safe_XY_With_Y_Gain_Pro(float y_kp);
+
 void App_Key2_Turn_Test_Pro(void) {
     static enum {
-        WAIT_START, APPROACH_RED, TURN_TO_SIDE, ALIGN_RED, ALIGN_DIVIDER, TURN_TO_OPPOSITE, DONE
+        WAIT_START, APPROACH_RED, DONE
     } state = WAIT_START;
-    static float start_yaw_deg;
 
     switch (state) {
         case WAIT_START:
@@ -139,44 +149,11 @@ void App_Key2_Turn_Test_Pro(void) {
                 break;
             }
             key2_flag = 0;
-            start_yaw_deg = App_Button_Key2PressedYaw();
             App_Servo_SetAngle(&servo_3, BASIC_SERVO_3_DEG);
             state = APPROACH_RED;
             /* fall through */
         case APPROACH_RED:
-            if (App_Align_Safe_XY_Pro() == 1U) {
-                Set_Angle_Target(start_yaw_deg + SAFE_LEFT_OFFSET_DEG);
-                App_Servo_SetAngle(&servo_1, 20.0f);
-                App_Servo_SetAngle(&servo_3, SAFE_SIDE_SERVO_DEG);
-                state = TURN_TO_SIDE;
-            }
-            break;
-        case TURN_TO_SIDE:
-            if (App_Angle_Pro() != 1U) {
-                break;
-            }
-            state = ALIGN_RED;
-            /* fall through */
-        case ALIGN_RED:
-        case ALIGN_DIVIDER:
-#if defined(ALIGN_TEST_RED_CENTER_X_PX) && defined(ALIGN_TEST_DIVIDER_CENTER_X_PX)
-            if (state == ALIGN_RED) {
-                if (App_Test_Align_X_With_Heading(RESCUE_OBJECT_RED_SAFE_ZONE, ALIGN_TEST_RED_CENTER_X_PX) == 0U) {
-                    break;
-                }
-                state = ALIGN_DIVIDER;
-            }
-            if (App_Test_Align_X_With_Heading(RESCUE_OBJECT_SAFE_ZONE_DIVIDER, ALIGN_TEST_DIVIDER_CENTER_X_PX) == 0U) {
-                break;
-            }
-            Set_Angle_Target(start_yaw_deg + 180.0f);
-            state = TURN_TO_OPPOSITE;
-#else
-            state = DONE;
-#endif
-            break;
-        case TURN_TO_OPPOSITE:
-            if (App_Angle_Pro() == 1U) {
+            if (App_Align_Safe_XY_With_Y_Gain_Pro(turn_test_approach_y_kp) == 1U) {
                 state = DONE;
             }
             break;
@@ -291,14 +268,30 @@ void App_Green_Align_Test_Pro(void) {
 volatile GreenSelectTestState green_select_test_state;
 volatile uint8_t green_select_test_count;
 volatile AppVisionObject green_select_test_target;
+volatile AppTransferDestination green_select_test_destination;
+
+typedef enum {
+    GREEN_CAPTURE_FORMAL,
+    GREEN_CAPTURE_TEST_FOLLOWUP,
+    GREEN_CAPTURE_FORMAL_FOLLOWUP,
+} GreenCaptureMode;
 
 static uint32_t green_select_start_ms;
 static uint16_t green_select_last_frame_id;
 static uint32_t green_select_last_capture_ms;
 static uint8_t green_select_has_last_frame;
 static AppBlockTrack green_select_track;
-static uint32_t green_select_servo_start_ms;
+static uint32_t green_select_phase_start_ms;
 static FindState green_select_find_state;
+
+/**
+ * @brief 判断捕捉模式是否使用后续批次的多类别筛选、跟踪和复检规则。
+ * @param mode 当前正式任务或筛选测试的捕捉模式。
+ * @return 正式或测试的后续批次返回 1，首趟返回 0。
+ */
+static uint8_t App_Green_Capture_Is_Followup(GreenCaptureMode mode) {
+    return mode == GREEN_CAPTURE_FORMAL_FOLLOWUP || mode == GREEN_CAPTURE_TEST_FOLLOWUP;
+}
 
 /**
  * @brief 清空本轮目标、帧记录和靠近阶段。
@@ -324,7 +317,7 @@ static void App_Green_Select_Start_Search(void) {
 }
 
 /**
- * @brief 统计区外绿块，先按观察位 Y 偏差确定候选范围，再选 X 最接近中心的目标。
+ * @brief 正式首趟按观察位 Y 偏差限定区外绿块候选，再选 X 最接近中心的目标。
  * @param scene 本轮收到的完整正视帧，检测框坐标单位为 px。
  * @return 选中条目只在本轮帧内有效，无候选返回 NULL。
  */
@@ -369,13 +362,16 @@ static const RescueObject *App_Green_Select_Choose(const RescueScene *scene) {
 }
 
 /**
- * @brief 使用观察位的同帧实体物块检查目标是否拥挤。
+ * @brief 判断观察位的同帧邻块组合是否需要打散。
  * @param scene 观察位当前完整正视帧。
- * @param selected 指向该帧中的目标绿块，检测框坐标及宽高单位为 px。
- * @return 任一区外实体邻块通过现有拥挤判定时返回 1，否则返回 0。
+ * @param selected 指向同帧的锁定物块，检测框坐标及宽高单位为 px。
+ * @param mode 后续批次允许一对绿黑物资，首趟沿用单绿规则。
+ * @return 需要打散返回 1，可以进入捕捉返回 0。
  */
-static uint8_t App_Green_Select_Is_Crowded(const RescueScene *scene, const RescueObject *selected) {
+static uint8_t App_Green_Select_Should_Impact(const RescueScene *scene, const RescueObject *selected,
+                                             GreenCaptureMode mode) {
     const AppVisionObject target = green_select_test_target;
+    uint8_t has_supply_neighbor = 0U;
     for (uint8_t i = 0U; i < scene->object_count; ++i) {
         const RescueObject *block = &scene->objects[i];
         if (block == selected || block->type < RESCUE_OBJECT_SUPPLY || block->type > RESCUE_OBJECT_DANGER) {
@@ -388,10 +384,15 @@ static uint8_t App_Green_Select_Is_Crowded(const RescueScene *scene, const Rescu
             .width = block->width,
             .height = block->height,
         };
-        if (App_Is_Block_Pair_Crowded(&target, &neighbor) != 0U &&
-            App_BlockCrowd_Is_In_Safe_Zone(scene, block) == 0U) {
+        if (App_Is_Block_Pair_Crowded(&target, &neighbor) == 0U ||
+            App_BlockCrowd_Is_In_Safe_Zone(scene, block) != 0U) {
+            continue;
+        }
+        if (App_Green_Capture_Is_Followup(mode) == 0U || selected->type > RESCUE_OBJECT_CORE_SUPPLY ||
+            block->type > RESCUE_OBJECT_CORE_SUPPLY || has_supply_neighbor != 0U) {
             return 1U;
         }
+        has_supply_neighbor = 1U;
     }
     return 0U;
 }
@@ -406,21 +407,25 @@ static void App_Green_Select_Start_Impact(void) {
 
 /**
  * @brief 处理搜索帧或靠近帧，并在目标到位时启动打乱或捕捉。
+ * @param mode 本轮捕捉模式，决定初选目标类别和观察位允许的组合。
+ * @param front_view_id 本趟已使用的正视编号，搜索和跟踪均只读取该编号的画面。
  * @note 搜索只用本轮启动后的完整新正视帧。短时漏检停车保留目标，判丢后原地重搜。
  */
-static void App_Green_Select_Move_Pro(void) {
+static void App_Green_Select_Move_Pro(GreenCaptureMode mode, uint16_t front_view_id) {
     RescueScene scene;
     const uint32_t now_ms = HAL_GetTick();
+    const uint8_t followup = App_Green_Capture_Is_Followup(mode);
     const RescueScene *track_scene = NULL;
-    if (Rescue_Usart2_GetScene(&scene) != 0U && scene.view_id == GREEN_CAPTURE_FRONT_VIEW_ID &&
+    if (Rescue_Usart2_GetScene(&scene) != 0U && scene.view_id == front_view_id &&
         (scene.flags & RESCUE_SCENE_TRUNCATED) == 0U &&
         now_ms - scene.received_ms < now_ms - green_select_start_ms) {
         track_scene = &scene;
     }
 
     if (green_select_test_state == GREEN_SELECT_TEST_SEARCH) {
-        if (track_scene == NULL || (green_select_has_last_frame != 0U &&
-            green_select_last_frame_id == scene.frame_id && green_select_last_capture_ms == scene.capture_ms)) {
+        if (track_scene == NULL || (followup != 0U && now_ms - scene.received_ms >= BLOCK_TRACK_HOLD_MS) ||
+            (green_select_has_last_frame != 0U &&
+             green_select_last_frame_id == scene.frame_id && green_select_last_capture_ms == scene.capture_ms)) {
             App_Speed_Pro();
             return;
         }
@@ -428,13 +433,22 @@ static void App_Green_Select_Move_Pro(void) {
         green_select_has_last_frame = 1U;
         green_select_last_frame_id = scene.frame_id;
         green_select_last_capture_ms = scene.capture_ms;
-        const RescueObject *initial_target = App_Green_Select_Choose(&scene);
+        const RescueObject *initial_target = followup != 0U
+            ? App_BlockCrowd_Select_Target(&scene, GREEN_SELECT_GREEN_SCORE, GREEN_SELECT_INJURED_SCORE)
+            : App_Green_Select_Choose(&scene);
         if (initial_target == NULL) {
             App_Speed_Pro();
             return;
         }
 
-        App_BlockTrack_Lock(&green_select_track, &scene, initial_target, ERR_MAX_X, ERR_MAX_Y);
+        if (mode == GREEN_CAPTURE_TEST_FOLLOWUP) {
+            App_BlockTrack_Lock_Nearest_Outside_Safe_Zone(&green_select_track, &scene, initial_target,
+                                                         GREEN_SELECT_TRACK_X_TOL_PX, GREEN_SELECT_TRACK_Y_TOL_PX);
+        } else if (followup != 0U) {
+            App_BlockTrack_Lock_Nearest(&green_select_track, &scene, initial_target, ERR_MAX_X, ERR_MAX_Y);
+        } else {
+            App_BlockTrack_Lock(&green_select_track, &scene, initial_target, ERR_MAX_X, ERR_MAX_Y);
+        }
         App_Speed_Set(0.0f, 0.0f);
         green_select_test_state = GREEN_SELECT_TEST_OBSERVE;
     }
@@ -468,19 +482,19 @@ static void App_Green_Select_Move_Pro(void) {
     }
 
     if (observing != 0U) {
-        if (App_Green_Select_Is_Crowded(&scene, selected) != 0U) {
+        if (App_Green_Select_Should_Impact(&scene, selected, mode) != 0U) {
             if (servo_1.Angle == SERVO1_FALL) {
                 App_Green_Select_Start_Impact();
             } else {
                 App_Servo_SetAngle(&servo_1, SERVO1_FALL);
-                green_select_servo_start_ms = HAL_GetTick();
+                green_select_phase_start_ms = HAL_GetTick();
                 green_select_test_state = GREEN_SELECT_TEST_WAIT_FRAME_DOWN;
             }
         } else if (servo_1.Angle == SERVO1_UP) {
             green_select_test_state = GREEN_SELECT_TEST_CAPTURE_APPROACH;
         } else {
             App_Servo_SetAngle(&servo_1, SERVO1_UP);
-            green_select_servo_start_ms = HAL_GetTick();
+            green_select_phase_start_ms = HAL_GetTick();
             green_select_test_state = GREEN_SELECT_TEST_WAIT_FRAME_UP;
         }
     } else {
@@ -490,43 +504,49 @@ static void App_Green_Select_Move_Pro(void) {
 }
 
 /**
- * @brief 初始化独立绿块测试，清空结果并停车等待 KEY2 单击。
+ * @brief 初始化独立筛选测试，清空结果并停车等待 KEY2 按下。
  * @note 在硬件初始化完成且 PWM 以落框角启动后调用。
  */
 void App_Green_Select_Test_Init(void) {
     App_Green_Select_Clear_Target();
     App_Speed_Set(0.0f, 0.0f);
+    green_select_test_destination = APP_TRANSFER_NO_DESTINATION;
     green_select_test_state = GREEN_SELECT_TEST_WAIT_KEY;
 }
 
 /**
- * @brief 开始首趟绿块捕捉，清空目标并立即下发原地搜索轮速。
- * @note 前框由调用方准备，正式任务在初始打乱结束后调用。
+ * @brief 开始一趟正式捕捉，清空目标并立即下发原地搜索轮速。
+ * @note 正式任务在起步完成或放置后退完成时调用，前框沿用进入搜索前的姿态。
  */
 void App_Green_Capture_Start(void) {
     App_Green_Select_Start_Search();
 }
 
 /**
- * @brief 在主循环视觉更新后推进绿块捕捉、复检及失败恢复。
- * @param front_ready_ms 传入非空指针时，在成功终态输出镜头回正稳定时刻，单位 ms。
- * @return 本轮执行完成后的捕捉阶段，复检通过并等满回正时间后返回 GREEN_SELECT_TEST_PASSED。
+ * @brief 在主循环视觉更新后推进捕捉、复检及失败恢复。
+ * @param mode 当前捕捉模式，正式首趟单次复检，其余模式两次复检。
+ * @param front_view_id 本趟正视编号，用于搜索、跟踪和低头复检。
+ * @param front_ready_ms 正式任务可传非空指针，在成功终态输出镜头回正稳定时刻，单位 ms。
+ * @param transfer_destination 正式后续传非空指针，第二次复检通过后输出红区去向。
+ * @return 本轮完成后的捕捉阶段。测试通过后进入模拟放置，正式任务通过后等待镜头回正。
  */
-GreenSelectTestState App_Green_Capture_Pro(uint32_t *front_ready_ms) {
+static GreenSelectTestState App_Green_Capture_Run_Pro(GreenCaptureMode mode, uint16_t front_view_id,
+                                                    uint32_t *front_ready_ms,
+                                                    AppTransferDestination *transfer_destination) {
     switch (green_select_test_state) {
         case GREEN_SELECT_TEST_SEARCH:
         case GREEN_SELECT_TEST_OBSERVE:
         case GREEN_SELECT_TEST_CAPTURE_APPROACH:
-            App_Green_Select_Move_Pro();
+            App_Green_Select_Move_Pro(mode, front_view_id);
             break;
         case GREEN_SELECT_TEST_WAIT_FRAME_UP:
-            if (HAL_GetTick() - green_select_servo_start_ms >= GREEN_SELECT_SERVO_SETTLE_MS) {
+            if (HAL_GetTick() - green_select_phase_start_ms >= GREEN_SELECT_SERVO_SETTLE_MS) {
                 green_select_test_state = GREEN_SELECT_TEST_CAPTURE_APPROACH;
-                App_Green_Select_Move_Pro();
+                App_Green_Select_Move_Pro(mode, front_view_id);
             }
             break;
         case GREEN_SELECT_TEST_WAIT_FRAME_DOWN:
-            if (HAL_GetTick() - green_select_servo_start_ms >= GREEN_SELECT_SERVO_SETTLE_MS) {
+            if (HAL_GetTick() - green_select_phase_start_ms >= GREEN_SELECT_SERVO_SETTLE_MS) {
                 App_Green_Select_Start_Impact();
             }
             break;
@@ -535,18 +555,48 @@ GreenSelectTestState App_Green_Capture_Pro(uint32_t *front_ready_ms) {
                 App_Green_Select_Start_Search();
             }
             break;
-        case GREEN_SELECT_TEST_CHECK: {
-            const FirstCheckResult result = App_Check_First_Pro(GREEN_CAPTURE_FRONT_VIEW_ID);
+        case GREEN_SELECT_TEST_RECHECK_REVERSE:
+            if (HAL_GetTick() - green_select_phase_start_ms >= GREEN_SELECT_RECHECK_REVERSE_MS) {
+                App_Speed_Set(0.0f, 0.0f);
+                green_select_test_state = GREEN_SELECT_TEST_CHECK_AFTER_REVERSE;
+            } else {
+                App_Speed_Pro();
+            }
+            break;
+        case GREEN_SELECT_TEST_CHECK:
+        case GREEN_SELECT_TEST_CHECK_AFTER_REVERSE: {
+            AppTransferDestination destination = APP_TRANSFER_SUPPLIES;
+            const FirstCheckResult result = App_Green_Capture_Is_Followup(mode) != 0U
+                ? App_Check_Followup_Pro(front_view_id, &destination)
+                : App_Check_First_Pro(front_view_id);
             if (result == FIRST_CHECK_PENDING) {
                 break;
             }
+
+            if (result == FIRST_CHECK_PASSED && mode != GREEN_CAPTURE_FORMAL &&
+                green_select_test_state == GREEN_SELECT_TEST_CHECK) {
+                App_Speed_Set(-GREEN_SELECT_RECHECK_REVERSE_SPEED_CM_S, -GREEN_SELECT_RECHECK_REVERSE_SPEED_CM_S);
+                green_select_phase_start_ms = HAL_GetTick();
+                green_select_test_state = GREEN_SELECT_TEST_RECHECK_REVERSE;
+                App_Speed_Pro();
+                break;
+            }
+
             App_Servo_SetAngle(&servo_2, SERVO2_FIND);
-            if (result == FIRST_CHECK_PASSED) {
-                green_select_servo_start_ms = HAL_GetTick();
-                green_select_test_state = GREEN_SELECT_TEST_WAIT_FRONT;
-            } else {
+            if (result != FIRST_CHECK_PASSED) {
                 App_ReCheck_React_Init(result == FIRST_CHECK_FAILED_MULTI_ITEM);
                 green_select_test_state = GREEN_SELECT_TEST_WAIT_RESTART;
+            } else {
+                green_select_phase_start_ms = HAL_GetTick();
+                if (mode == GREEN_CAPTURE_FORMAL || mode == GREEN_CAPTURE_FORMAL_FOLLOWUP) {
+                    if (transfer_destination != NULL) {
+                        *transfer_destination = destination;
+                    }
+                    green_select_test_state = GREEN_SELECT_TEST_WAIT_FRONT;
+                } else {
+                    green_select_test_destination = destination;
+                    green_select_test_state = GREEN_SELECT_TEST_SIMULATE_PLACE;
+                }
             }
             break;
         }
@@ -556,38 +606,67 @@ GreenSelectTestState App_Green_Capture_Pro(uint32_t *front_ready_ms) {
             }
             break;
         case GREEN_SELECT_TEST_WAIT_FRONT:
-            if (HAL_GetTick() - green_select_servo_start_ms >= GREEN_SELECT_SERVO_SETTLE_MS) {
+            if (HAL_GetTick() - green_select_phase_start_ms >= GREEN_SELECT_SERVO_SETTLE_MS) {
                 green_select_test_state = GREEN_SELECT_TEST_PASSED;
             }
             break;
         case GREEN_SELECT_TEST_WAIT_KEY:
         case GREEN_SELECT_TEST_PASSED:
+        case GREEN_SELECT_TEST_SIMULATE_PLACE:
             break;
     }
 
     if (green_select_test_state == GREEN_SELECT_TEST_PASSED && front_ready_ms != NULL) {
-        *front_ready_ms = green_select_servo_start_ms + GREEN_SELECT_SERVO_SETTLE_MS;
+        *front_ready_ms = green_select_phase_start_ms + GREEN_SELECT_SERVO_SETTLE_MS;
     }
     return green_select_test_state;
 }
 
 /**
- * @brief 处理独立绿块测试的单击入口，并调用共用捕捉流程。
- * @note 等待启动和复检通过时的 KEY2 单击开始新一轮，其他阶段只消费单击。
+ * @brief 在视觉更新后推进正式首趟的单绿捕捉流程。
+ * @param front_ready_ms 传入非空指针时，输出成功后镜头回正稳定时刻，单位 ms。
+ * @return 当前捕捉阶段，复检通过并等满回正时间后返回 GREEN_SELECT_TEST_PASSED。
+ */
+GreenSelectTestState App_Green_Capture_Pro(uint32_t *front_ready_ms) {
+    return App_Green_Capture_Run_Pro(GREEN_CAPTURE_FORMAL, GREEN_CAPTURE_FRONT_VIEW_ID, front_ready_ms, NULL);
+}
+
+/**
+ * @brief 在视觉更新后推进正式后续批次的寻块、捕捉和双检。
+ * @param front_view_id 放置时已握手的正视编号，后续搜索、跟踪及双检沿用该编号。
+ * @param front_ready_ms 输出第二次复检通过后镜头回正稳定时刻，单位 ms。
+ * @param destination 第二次复检通过后输出红方物资区或伤员区去向。
+ * @return 当前捕捉阶段，第二次复检通过并等满回正时间后返回 GREEN_SELECT_TEST_PASSED。
+ */
+GreenSelectTestState App_Followup_Capture_Pro(uint16_t front_view_id, uint32_t *front_ready_ms,
+                                            AppTransferDestination *destination) {
+    return App_Green_Capture_Run_Pro(GREEN_CAPTURE_FORMAL_FOLLOWUP, front_view_id, front_ready_ms, destination);
+}
+
+/**
+ * @brief 按正式后续选块与复检规则推进筛选测试，按下 KEY2 即搜索，模拟放置后自动重搜。
+ * @note 主循环更新视觉后调用。搜索、捕捉、复检和模拟放置期间消费按键事件。
  */
 void App_Green_Select_Test_Pro(void) {
-    const int clicked = key2_flag == 1;
-    if (clicked != 0) {
-        key2_flag = 0;
-    }
+    const uint8_t pressed = App_Button_TakeKey2Press();
+    key2_flag = 0;
 
-    if (green_select_test_state == GREEN_SELECT_TEST_WAIT_KEY || green_select_test_state == GREEN_SELECT_TEST_PASSED) {
-        if (clicked != 0) {
-            App_Green_Capture_Start();
+    if (green_select_test_state == GREEN_SELECT_TEST_WAIT_KEY) {
+        if (pressed != 0U) {
+            App_Green_Select_Start_Search();
         }
         return;
     }
-    (void)App_Green_Capture_Pro(NULL);
+
+    if (green_select_test_state == GREEN_SELECT_TEST_SIMULATE_PLACE) {
+        if (HAL_GetTick() - green_select_phase_start_ms >= GREEN_SELECT_SIMULATE_PLACE_MS) {
+            green_select_test_destination = APP_TRANSFER_NO_DESTINATION;
+            App_Green_Select_Start_Search();
+        }
+        return;
+    }
+
+    (void)App_Green_Capture_Run_Pro(GREEN_CAPTURE_TEST_FOLLOWUP, GREEN_CAPTURE_FRONT_VIEW_ID, NULL, NULL);
 }
 
 SafeAlignTestStatus App_Get_Safe_Align_Test_Status(void) {
@@ -609,17 +688,27 @@ uint8_t App_Align_Safe_X_Pro(void) {
     return aligned;
 }
 
-uint8_t App_Align_Safe_XY_Pro(void) {
+/**
+ * @brief 搜索并正视对准红区，使用调用方提供的 Y 比例系数。
+ * @param y_kp 本轮 Y 比例系数，单位 (cm/s)/px。
+ * @return X、Y 同时到位且停车时返回 1，搜索、对准或靠近时返回 0。
+ * @note 由当前测试模式逐轮调用，同时更新 OLED 对准状态。
+ */
+static uint8_t App_Align_Safe_XY_With_Y_Gain_Pro(float y_kp) {
     static FindState state = FIND_ROTATE_SEARCH;
     const AppVisionObject *zone = App_Select_Find_Target(&app_vision, SAFE_ALIGN_TARGET_TYPE, FIND_SAFE_X);
     const uint8_t aligned = App_Find_Target_XY_Pro(&state, zone, FIND_SAFE_X, FIND_SAFE_Y,
                                                   FIND_SAFE_ERR_MAX_X, FIND_SAFE_ERR_MIN_Y,
-                                                  APPROACH_DEFAULT_Y_KP, SAFE_LEGACY_APPROACH_MAX_SPEED_CM_S);
+                                                  y_kp, SAFE_LEGACY_APPROACH_MAX_SPEED_CM_S);
     if (aligned == 1U) {
         state = FIND_ROTATE_SEARCH;
     }
     App_Update_Safe_Align_Test_Status(zone, aligned);
     return aligned;
+}
+
+uint8_t App_Align_Safe_XY_Pro(void) {
+    return App_Align_Safe_XY_With_Y_Gain_Pro(APPROACH_DEFAULT_Y_KP);
 }
 
 /**

@@ -46,13 +46,15 @@
 #define RESCUE_MODE_X     1  // KEY2 测试 X
 #define RESCUE_MODE_XY    2  // KEY2 测试 XY
 #define RESCUE_MODE_WEB   3  // 网页遥控
-#define RESCUE_MODE_TURN_TEST 4  // KEY2 单击启动红区搜索、粗靠近、侧向对准和最终转向
+#define RESCUE_MODE_TURN_TEST 4  // KEY2 单击搜索红区，正视 XY 到位停车
+  //repeat_divider_x_px修改中心值，repeat_align_don为0重新开始对准
 
 #define RESCUE_MODE_REPEAT_TURN_TEST 5  // KEY2 两次单击启动，停车后通过 Ozone 重测
 #define RESCUE_MODE_GREEN_ALIGN_TEST 6  // 检出绿块后自动对准，供视觉 PID 调参
-#define RESCUE_MODE_GREEN_SELECT_TEST 7 // KEY2 启动绿块筛选、打乱或捕捉测试
+#define RESCUE_MODE_GREEN_SELECT_TEST 7 // KEY2 直接按后续趟次规则启动物块筛选测试
+#define RESCUE_MODE_FOLLOWUP_TEST 8 // KEY2 从正式第二趟寻块开始测试
 #ifndef RESCUE_MODE
-#define RESCUE_MODE RESCUE_MODE_TASK
+#define RESCUE_MODE RESCUE_MODE_GREEN_SELECT_TEST
 #endif
 
 #if RESCUE_MODE == RESCUE_MODE_WEB && !defined(RESCUE_MANUAL_CONTROL)
@@ -99,7 +101,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#if RESCUE_MODE == RESCUE_MODE_TASK && !defined(RESCUE_MANUAL_CONTROL)
+#if !defined(RESCUE_MANUAL_CONTROL) && (RESCUE_MODE == RESCUE_MODE_TASK || RESCUE_MODE == RESCUE_MODE_FOLLOWUP_TEST)
 static void Show_Task_Status(void)
 {
   static const uint_least16_t *const labels[] = {
@@ -113,7 +115,7 @@ static void Show_Task_Status(void)
     [TASK_FIND_SAFE_SUPPLIES] = u"寻找安全区",
     [TASK_FIND_SAFE_INJURED] = u"寻找伤员区",
     [TASK_END] = u"任务结束",
-    [TASK_MESS_UP] = u"初始打乱",
+    [TASK_START_ALIGN_BLOCKS] = u"对准中",
     [TASK_MESS_UP_ALL] = u"复检失败",
     [TASK_SAFE_WAIT_FRAME_UP] = u"等待",
     [TASK_RESTORE_FRONT_VIEW] = u"摄像头回正",
@@ -123,6 +125,9 @@ static void Show_Task_Status(void)
     [TASK_SAFE_APPROACH_PLACE] = u"前后对准",
     [TASK_SAFE_PAUSE] = u"前进后等待",
     [TASK_SAFE_BACKWARD] = u"向后",
+    [TASK_FORWARD_SECOND] = u"定时前进",
+    [TASK_WAIT_FOLLOWUP_VIEW] = u"等待正视",
+    [TASK_FOLLOWUP_SIMULATE_PLACE] = u"模拟投放",
   };
   static int last_state = -1;
   const TaskDisplayStatus status = App_Task_Get_Display_Status();
@@ -201,6 +206,8 @@ int main(void)
 #if RESCUE_MODE == RESCUE_MODE_GREEN_SELECT_TEST && !defined(RESCUE_MANUAL_CONTROL)
   App_Task_Init_WithFrameAngle(SERVO1_FALL);
   App_Green_Select_Test_Init();
+#elif RESCUE_MODE == RESCUE_MODE_FOLLOWUP_TEST && !defined(RESCUE_MANUAL_CONTROL)
+  App_Task_Followup_Test_Init();
 #else
   App_Task_Init();//其他的相关初始化
 #endif
@@ -230,14 +237,12 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    // Set_Angle_Target(angle_yaw_target);
+    //App_USART1_Printf("%f,%f,%f,%f\n",speed_l_measure,speed_l_ref,speed_r_measure,speed_r_ref);
+   // Set_Angle_Target(angle_yaw_target);
     // App_Angle_Pro();
-    //PERIODIC_START(USART1,40)
-    // App_USART1_Printf("%f\n",angle_yaw);
-    //PERIODIC_END
-    // PERIODIC_START(PRINT,50)
-    // App_USART1_Printf("%d\n",HAL_GetTick());
-    // PERIODIC_END
+    PERIODIC_START(PRINT,50)
+    App_USART1_Printf("%d\n",green_select_test_state);
+    PERIODIC_END
     PERIODIC_START(KEY_DETECT,20)
     App_Button_Proc();
     PERIODIC_END
@@ -286,7 +291,7 @@ int main(void)
     PERIODIC_START(Safe_Align_OLED, 100U)
     Show_Safe_Align_Test_Status();
     PERIODIC_END
-#elif RESCUE_MODE == RESCUE_MODE_TASK
+#elif RESCUE_MODE == RESCUE_MODE_TASK || RESCUE_MODE == RESCUE_MODE_FOLLOWUP_TEST
     App_Task_Pro();
     PERIODIC_START(Task_OLED, 100U)
     Show_Task_Status();

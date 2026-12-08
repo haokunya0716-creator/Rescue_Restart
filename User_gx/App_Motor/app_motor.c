@@ -6,6 +6,8 @@
 
 #include "app_speed.h"
 
+#define ANGLE_TURN_SPEED_COMP_CM_S 3.0f // 原地转向非零轮速的方向补偿量，单位 cm/s。
+
 static PID_TypeDef pid_position_mid;  // 中间位置环 PID，输出基础行驶速度
 static PID_TypeDef pid_angle_yaw;     // 偏航角环 PID，输出转向修正速度
 
@@ -246,7 +248,7 @@ void App_Motor_Init(void)
     PID_Init(&pid_position_mid, 0.0f, 0.0f, 0.0f);
     PID_LimitConfig(&pid_position_mid, 70.0f, -70.0f);
 
-    PID_Init(&pid_angle_yaw, 1.2f, 0.3f, 0.0f);
+    PID_Init(&pid_angle_yaw, 0.65f, 0.3f, 0.0f);
     /*
      * 当前角度环使用 Kp=0.9、Ki=0、Kd=0，后续可以根据小车响应继续调参。
      */
@@ -436,6 +438,15 @@ void App_Angle_Pro_Limited(float tolerance_deg, float min_speed)
 
         if(App_Motor_Abs(motor_turn_speed) < min_speed){
             motor_turn_speed = err > 0.0f ? min_speed : -min_speed;
+        }
+
+        if(motor_turn_speed != 0.0f){
+            motor_turn_speed += copysignf(ANGLE_TURN_SPEED_COMP_CM_S, motor_turn_speed);
+        }
+        if(motor_turn_speed > pid_angle_yaw.UpperLimit){
+            motor_turn_speed = pid_angle_yaw.UpperLimit;
+        }else if(motor_turn_speed < pid_angle_yaw.LowerLimit){
+            motor_turn_speed = pid_angle_yaw.LowerLimit;
         }
 
         App_Speed_Set(-motor_turn_speed, +motor_turn_speed);

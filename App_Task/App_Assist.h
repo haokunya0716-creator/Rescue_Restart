@@ -7,10 +7,11 @@
 
 #include <stdint.h>
 
+#include "App_Task.h"
 
 #define SAFE_SIDE_SETTLE_MS 500U // 下发右视舵机角度后等待舵机稳定的时间，单位 ms。
-#define SAFE_ANGLE_X_CENTER 620.0f // 右侧视时，安全区中心对准物资放置区所对应的目标 X，单位 px。
-#define SAFE_ANGLE_X_CENTER_R 350.0f // 右侧视时，安全区中心对准伤员放置区所对应的目标 X，单位 px
+#define SAFE_ANGLE_X_CENTER 680.0f // 右侧视时，安全区中心对准物资放置区所对应的目标 X，单位 px。
+#define SAFE_ANGLE_X_CENTER_R 380.0f // 右侧视时，安全区中心对准伤员放置区所对应的目标 X，单位 px
 
 #define GREEN_CAPTURE_FRONT_VIEW_ID 1U // 开机正视及首次捕捉、复检的视角编号。
 
@@ -27,8 +28,9 @@ typedef enum {
     SAFE_ALIGN_TEST_ALIGNED,
 } SafeAlignTestStatus;
 
-/* KEY2 单击记录航向并搜红区。粗靠近后转到 +90° 对红区和黑线，最后转到起始航向 +180° 停车。 */
+/* KEY2 单击后搜索红区并正视靠近，X、Y 到位停车。 */
 void App_Key2_Turn_Test_Pro(void);
+extern volatile float turn_test_approach_y_kp; // 红区测试的 Y 比例系数，单位 (cm/s)/px。
 
 extern volatile uint8_t repeat_align_done;
 extern volatile uint16_t repeat_divider_x_px;
@@ -47,13 +49,19 @@ typedef enum {
     GREEN_SELECT_TEST_WAIT_FRONT,
     GREEN_SELECT_TEST_PASSED,
     GREEN_SELECT_TEST_WAIT_FRAME_DOWN,
+    GREEN_SELECT_TEST_RECHECK_REVERSE,
+    GREEN_SELECT_TEST_CHECK_AFTER_REVERSE,
+    GREEN_SELECT_TEST_SIMULATE_PLACE,
 } GreenSelectTestState;
 
 extern volatile GreenSelectTestState green_select_test_state;
 extern volatile uint8_t green_select_test_count;
+extern volatile AppTransferDestination green_select_test_destination;
 
 void App_Green_Capture_Start(void);
 GreenSelectTestState App_Green_Capture_Pro(uint32_t *front_ready_ms);
+GreenSelectTestState App_Followup_Capture_Pro(uint16_t front_view_id, uint32_t *front_ready_ms,
+                                            AppTransferDestination *destination);
 void App_Green_Select_Test_Init(void);
 void App_Green_Select_Test_Pro(void);
 

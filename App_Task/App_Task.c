@@ -21,33 +21,28 @@
 #include "usart.h"
 
 #define START_FORWARD_SPEED_CM_S 30.0f // 起步转向到位后沿设定航向直行的基础速度，单位 cm/s。
-#define MESS_UP_FIRST_SPEED_CM_S 60.0f // 打乱第一段前进和倒车的两轮目标速度绝对值，单位 cm/s。
-#define MESS_UP_SWEEP_SPEED_CM_S 80.0f // 打乱左转后第二段前进和倒车的两轮目标速度绝对值，单位 cm/s。
-#define MESS_UP_FIRST_FORWARD_MS 3053U // 对准物块后，打乱第一段前进的持续时间，单位 ms。
-#define MESS_UP_FIRST_REVERSE_MS 500U // 打乱第一段前进后，倒车到开始左转的持续时间，单位 ms。
-#define MESS_UP_SECOND_FORWARD_MS 500U // 打乱左转到位后，第二段前进的持续时间，单位 ms。
-#define MESS_UP_SECOND_REVERSE_MS 1000U // 打乱第二段倒车到停车的持续时间，单位 ms。
-#define MESS_UP_LEFT_TURN_DEG 90.0f // 两段打乱动作之间，相对当前车头的左转目标角，单位度。
-#define MESS_UP_TURN_TOL_DEG 2.5f // 打乱左转的双向到位容差，单位度，含边界。
-#define MESS_UP_TURN_MIN_SPEED_CM_S 2.0f // 打乱左转超出容差时，单轮转向目标速度的最小绝对值，单位 cm/s。
+#define START_FORWARD_SECOND_SPEED_CM_S 40.0f // 对准物块中心后的第二段基础速度，单位 cm/s。
 
 #define CHECK_MAX_FRAMES 10U
-#define CHECK_REQUIRED_FRAMES 5U // 单绿通过和多物品失败各自需要的帧数。
+#define CHECK_REQUIRED_FRAMES 5U // 确认载荷类别或累计需打散的失败所用帧数。
 #define FRONT_SERVO_SETTLE_MS 500U // 放置前镜头偏航回正的稳定等待时间，单位 ms。
 #define SAFE_PLACE_FRONT_VIEW_ID 3U // 最终转向且镜头回正后，请求的放置正视视角编号。
+#define FOLLOWUP_SIMULATE_PLACE_MS 3000U // 后续测试双检通过后原地停车的时间，单位 ms。
 #define SAFE_PLACE_Y_PX 340.0f // 放置前正视红区检测框中心 cy 的目标值，单位 px。
 #define SAFE_PLACE_Y_TOL_PX 30.0f // 放置前 cy 偏离目标 Y 的双向容差，单位 px，含边界。
 #define SAFE_FRAME_SETTLE_MS 500U // 放置位置对准并抬框后，停车等待前框动作的时间，单位 ms。
-#define SAFE_FORWARD_TIME_MS 1000U // 抬框等待结束后，放置前行的持续时间，单位 ms。
+#define SAFE_FORWARD_TIME_MS 700U // 抬框等待结束后，放置前行的持续时间，单位 ms。
 #define SAFE_FORWARD_SPEED 30.0f // 放置前按 Y 修正及抬框后定时前进的两轮目标速度绝对值，单位 cm/s。
 #define SAFE_PAUSE_TIME_MS 700U // 放置后前进结束到开始后退之间的停车时间，单位 ms。
 #define SAFE_BACKWARD_TIME_MS 2000U // 放置后停车间隔结束到退回停车的持续时间，单位 ms。
 #define SAFE_BACKWARD_SPEED 40.0f // 放置后定时后退的两轮目标速度绝对值，单位 cm/s。
 
 static TaskState task_state = TASK_WAIT_START; // 上电先等 KEY2 单击，之后由 App_Task_Pro() 推进任务。
+static uint8_t followup_test_mode; // 后续测试单击后直接准备后续寻块视角。
 
 static float start_yaw_deg; // 本次启动按下 KEY2 时记录的校准航向，单位度，作为场地方向的基准。
-static uint32_t forward_start_ms; // 起步直行的起点，单位 ms。
+static uint32_t forward_start_ms; // 当前直行段首次下发速度的时刻，单位 ms。
+static uint8_t first_forward_started; // 第一段直行轮速和计时是否已启动。
 
 TaskDisplayStatus App_Task_Get_Display_Status(void) {
     return (TaskDisplayStatus){ .state = task_state };
@@ -75,44 +70,112 @@ void App_Task_Init_WithFrameAngle(float front_frame_deg) {
     App_Motor_Init();
     App_PID_Init();
 
-    App_Servo_Init(front_frame_deg);
+    App_Servo_Init();
     App_Button_Init();
 
 }
 
 /**
- * @brief 按多物品失败、单绿通过、普通失败的顺序判断已完成的复检。
- * @param qualified_frames 框内只有一块普通绿块的有效帧数。
- * @param multi_item_frames 框内至少有两块比赛物块的有效帧数。
- * @return 多物品失败、通过或普通失败。
+ * @brief 初始化后续转运测试，保持正式任务的上电姿态并等待 KEY2 单击。
+ * @note 底层外设初始化后调用一次，之后由 App_Task_Pro() 推进。
  */
-static FirstCheckResult App_Check_First_Result(uint8_t qualified_frames, uint8_t multi_item_frames) {
-    if (multi_item_frames >= CHECK_REQUIRED_FRAMES) {
-        return FIRST_CHECK_FAILED_MULTI_ITEM;
+void App_Task_Followup_Test_Init(void) {
+    App_Task_Init();
+    followup_test_mode = 1U;
+}
+
+typedef struct {
+    uint8_t total;
+    uint8_t green;
+    uint8_t core;
+    uint8_t injured;
+    uint8_t danger;
+} CheckLoadItems;
+
+/**
+ * @brief 按现有低头检测范围统计框内物品和各类比赛物块。
+ * @param scene 当前完整复检帧，检测中心坐标单位为 px，范围含边界。
+ * @return 框内总件数和四类比赛物块件数，场地标记跳过。
+ */
+static CheckLoadItems App_Check_Count_Items(const RescueScene *scene) {
+    CheckLoadItems items = {0};
+    for (uint8_t i = 0U; i < scene->object_count; ++i) {
+        const RescueObject *object = &scene->objects[i];
+        if (object->cx < CHECK_MIN_X || object->cx > CHECK_MAX_X ||
+            object->cy < CHECK_MIN_Y || object->cy > CHECK_MAX_Y) {
+            continue;
+        }
+
+        // 安全区、出发区及分割线是场地标记，不计入框内物品。
+        if ((object->type >= RESCUE_OBJECT_RED_SAFE_ZONE && object->type <= RESCUE_OBJECT_SAFE_ZONE_DIVIDER) ||
+            (object->type >= RESCUE_OBJECT_RED_SUPPLY_ZONE && object->type <= RESCUE_OBJECT_BLUE_CASUALTY_ZONE)) {
+            continue;
+        }
+
+        ++items.total;
+        switch (object->type) {
+            case RESCUE_OBJECT_SUPPLY: ++items.green; break;
+            case RESCUE_OBJECT_CORE_SUPPLY: ++items.core; break;
+            case RESCUE_OBJECT_CASUALTY: ++items.injured; break;
+            case RESCUE_OBJECT_DANGER: ++items.danger; break;
+            default: break;
+        }
     }
-    return qualified_frames >= CHECK_REQUIRED_FRAMES ? FIRST_CHECK_PASSED : FIRST_CHECK_FAILED;
+    return items;
 }
 
 /**
- * @brief 落框停车后推进首次复检，优先判断框内多物品的累计结果。
- * @param front_view_id 抓块时的视角编号，复检期间只使用同编号完整新帧。
- * @return 返回等待、通过或失败。终态会清除内部阶段，供下次落框复检。
+ * @brief 汇总一次复检结果，需打散的失败优先于合格载荷。
+ * @param supplies_frames 首趟单绿或后续物资合格帧数。
+ * @param injured_frames 后续单伤员合格帧数，首趟为 0。
+ * @param invalid_load_frames 须打散的异常组合帧数。
+ * @param destination 后续复检通过时输出红区去向，首趟传 NULL。
+ * @return 通过、普通失败或需打散的失败。
  */
-FirstCheckResult App_Check_First_Pro(uint16_t front_view_id) {
+static FirstCheckResult App_Check_Load_Result(uint8_t supplies_frames, uint8_t injured_frames,
+                                             uint8_t invalid_load_frames, AppTransferDestination *destination) {
+    if (invalid_load_frames >= CHECK_REQUIRED_FRAMES) {
+        return FIRST_CHECK_FAILED_MULTI_ITEM;
+    }
+    const uint8_t supplies_ok = supplies_frames >= CHECK_REQUIRED_FRAMES;
+    const uint8_t injured_ok = injured_frames >= CHECK_REQUIRED_FRAMES;
+    if (supplies_ok == injured_ok) {
+        return FIRST_CHECK_FAILED;
+    }
+    if (destination != NULL) {
+        *destination = supplies_ok != 0U ? APP_TRANSFER_SUPPLIES : APP_TRANSFER_INJURED;
+    }
+    return FIRST_CHECK_PASSED;
+}
+
+/**
+ * @brief 推进一次落框后的复检，复用低头等待、收帧去重及超时。
+ * @param front_view_id 捕捉时的视角编号，复检只使用同编号完整新帧。
+ * @param destination 首趟传 NULL，后续复检传去向输出指针。
+ * @return 等待、通过或失败。终态清除内部阶段，下一次调用从新一轮低头开始。
+ */
+static FirstCheckResult App_Check_Load_Pro(uint16_t front_view_id, AppTransferDestination *destination) {
     static enum { CHECK_IDLE, CHECK_WAIT_SERVO, CHECK_COLLECT } stage = CHECK_IDLE;
     static uint32_t stage_start_ms; // 本阶段起点，先用于舵机等待，再用于收帧。
     static uint16_t frame_ids[CHECK_MAX_FRAMES]; // 只有前 frame_count 项是本轮已统计的帧号。
-    static uint8_t frame_count;   // 本轮已统计的不同有效帧数，合格和不合格的帧都计入。
-    static uint8_t qualified_frame_count; // 本轮累计合格的有效帧数。
-    static uint8_t multi_item_frame_count; // 本轮框内至少有两块比赛物块的有效帧数。
+    static uint8_t frame_count;
+    static uint8_t supplies_frames;
+    static uint8_t injured_frames;
+    static uint8_t invalid_load_frames;
+    const uint8_t first_trip = destination == NULL;
+
+    if (destination != NULL) {
+        *destination = APP_TRANSFER_NO_DESTINATION;
+    }
 
     if (stage == CHECK_IDLE) {
         // 每次进入复检只下发一次角度。帧数清零后，下轮只会读取本次记录的帧号。
         App_Servo_SetAngle(&servo_2, SERVO2_CHECK);
         stage_start_ms = HAL_GetTick();
         frame_count = 0U;
-        qualified_frame_count = 0U;
-        multi_item_frame_count = 0U;
+        supplies_frames = 0U;
+        injured_frames = 0U;
+        invalid_load_frames = 0U;
         stage = CHECK_WAIT_SERVO;
         return FIRST_CHECK_PENDING;
     }
@@ -130,7 +193,7 @@ FirstCheckResult App_Check_First_Pro(uint16_t front_view_id) {
     }
     if (elapsed_ms >= CHECK_FRAME_TIMEOUT_MS) {
         stage = CHECK_IDLE;
-        return App_Check_First_Result(qualified_frame_count, multi_item_frame_count);
+        return App_Check_Load_Result(supplies_frames, injured_frames, invalid_load_frames, destination);
     }
 
     // 只统计低头等待结束后收到的完整同视角帧。
@@ -149,47 +212,55 @@ FirstCheckResult App_Check_First_Pro(uint16_t front_view_id) {
         }
     }
 
-    uint8_t item_count = 0U;  // 当前帧前框内的物品总数，场地标记和框外检测跳过。
-    uint8_t green_count = 0U; // 当前帧前框内的普通绿块数，是 item_count 的一部分。
-    uint8_t block_count = 0U; // 四类比赛物块的数量，用于多物品判定。
-    for (uint8_t i = 0U; i < scene.object_count; ++i) {
-        const RescueObject *object = &scene.objects[i]; // 当前检测条目，使用它的类型和中心坐标。
-        if (object->cx < CHECK_MIN_X || object->cx > CHECK_MAX_X ||
-            object->cy < CHECK_MIN_Y || object->cy > CHECK_MAX_Y) {
-            continue;
-        }
-
-        // 安全区、出发区及分割线是场地标记，不计入框内物品。
-        if ((object->type >= RESCUE_OBJECT_RED_SAFE_ZONE && object->type <= RESCUE_OBJECT_SAFE_ZONE_DIVIDER) ||
-            (object->type >= RESCUE_OBJECT_RED_SUPPLY_ZONE && object->type <= RESCUE_OBJECT_BLUE_CASUALTY_ZONE)) {
-            continue;
-        }
-
-        ++item_count;
-        if (object->type >= RESCUE_OBJECT_SUPPLY && object->type <= RESCUE_OBJECT_DANGER) {
-            ++block_count;
-        }
-        if (object->type == RESCUE_OBJECT_SUPPLY) {
-            ++green_count;
-        }
-    }
-
     frame_ids[frame_count++] = scene.frame_id;
-    if (item_count == 1U && green_count == 1U) {
-        ++qualified_frame_count;
-    }
-    if (block_count >= 2U) {
-        ++multi_item_frame_count;
-    }
-    const uint8_t remaining_frames = CHECK_MAX_FRAMES - frame_count;
-    // 只在剩余帧已不足以触发多物品失败时提前通过。
-    if (multi_item_frame_count >= CHECK_REQUIRED_FRAMES || remaining_frames == 0U ||
-        (qualified_frame_count >= CHECK_REQUIRED_FRAMES &&
-         multi_item_frame_count + remaining_frames < CHECK_REQUIRED_FRAMES)) {
+    const CheckLoadItems items = App_Check_Count_Items(&scene);
+    const uint8_t supplies = items.green + items.core;
+    if (first_trip != 0U) {
+        if (items.total == 1U && items.green == 1U) {
+            ++supplies_frames;
+        }
+        if (supplies + items.injured + items.danger >= 2U) {
+            ++invalid_load_frames;
+        }
+    } else if (items.danger != 0U) {
         stage = CHECK_IDLE;
-        return App_Check_First_Result(qualified_frame_count, multi_item_frame_count);
+        return FIRST_CHECK_FAILED_MULTI_ITEM;
+    } else if (items.injured > 1U || (items.injured == 1U && supplies != 0U) || supplies > 3U) {
+        ++invalid_load_frames;
+    } else if (supplies != 0U && items.total == supplies) {
+        ++supplies_frames;
+    } else if (items.injured == 1U && items.total == 1U) {
+        ++injured_frames;
+    }
+
+    const uint8_t remaining_frames = CHECK_MAX_FRAMES - frame_count;
+    // 首趟沿用提前通过条件。后续须完成收帧窗口，期间检出浅蓝立即失败。
+    if (invalid_load_frames >= CHECK_REQUIRED_FRAMES || remaining_frames == 0U ||
+        (first_trip != 0U && supplies_frames >= CHECK_REQUIRED_FRAMES &&
+         invalid_load_frames + remaining_frames < CHECK_REQUIRED_FRAMES)) {
+        stage = CHECK_IDLE;
+        return App_Check_Load_Result(supplies_frames, injured_frames, invalid_load_frames, destination);
     }
     return FIRST_CHECK_PENDING;
+}
+
+/**
+ * @brief 每轮推进首趟落框后的复检，按原有单绿和多物品规则判定。
+ * @param front_view_id 捕捉时的视角编号，复检期间只使用同编号完整新帧。
+ * @return 等待、通过或失败。终态重置复检，供下一次调用开启新一轮。
+ */
+FirstCheckResult App_Check_First_Pro(uint16_t front_view_id) {
+    return App_Check_Load_Pro(front_view_id, NULL);
+}
+
+/**
+ * @brief 每轮推进后续批次复检，确认绿黑物资或单个伤员的红区去向。
+ * @param front_view_id 捕捉时的视角编号，复检期间只使用同编号完整新帧。
+ * @param destination 指向非空输出参数，通过时输出去向，其他结果输出无去向。
+ * @return 等待、通过或失败。终态重置复检，供下一次调用开启新一轮。
+ */
+FirstCheckResult App_Check_Followup_Pro(uint16_t front_view_id, AppTransferDestination *destination) {
+    return App_Check_Load_Pro(front_view_id, destination);
 }
 
 /**
@@ -206,7 +277,7 @@ static uint8_t App_Place_Front_View_Ready(uint32_t view_sent_ms) {
 }
 
 /**
- * @brief 计算同帧区外物块的中心 X 中位数，供初始打乱前原地对准。
+ * @brief 计算同帧区外物块的中心 X 中位数，供起步原地对准。
  * @param scene 最新有效场景，使用类型 1～4 的物块及同帧安全区框。
  * @param median_x 输出中位数，单位 px。偶数个物块取中间两项的整数均值。
  * @return 1 表示得到中位数，0 表示无可用物块且不写入输出。
@@ -242,6 +313,19 @@ static uint8_t App_Get_Block_Median_X(const RescueScene *scene, uint16_t *median
     return 1U;
 }
 
+/**
+ * @brief 在放置完成或后续测试正视握手成功时，开始一趟后续寻块。
+ * @param front_view_id 输出本趟使用的正视编号 3。
+ * @param destination 清空上次记录的转运去向。
+ * @note 共用搜索入口清空目标和帧记录、复位视觉 PID 并立即下发原地搜索轮速。
+ */
+static void App_Task_Start_Followup(uint16_t *front_view_id, AppTransferDestination *destination) {
+    *front_view_id = SAFE_PLACE_FRONT_VIEW_ID;
+    *destination = APP_TRANSFER_NO_DESTINATION;
+    App_Green_Capture_Start();
+    task_state = TASK_FIND_FIVE;
+}
+
 /* 主循环在更新视觉后调用一次。每轮推进当前状态，首次调用或状态变化时打印日志。 */
 void App_Task_Pro(void) {
     // 数组以 TaskState 枚举为下标，取出串口 1 要打印的中文状态说明。
@@ -256,7 +340,7 @@ void App_Task_Pro(void) {
         [TASK_FIND_SAFE_SUPPLIES] = "复检成功，开始寻找安全区对准目标",
         [TASK_FIND_SAFE_INJURED] = "寻找伤员放置区",
         [TASK_END] = "任务结束",
-        [TASK_MESS_UP] = "进入初始打乱阶段",
+        [TASK_START_ALIGN_BLOCKS] = "原地对准物块中心",
         [TASK_MESS_UP_ALL] = "复检失败，执行恢复动作",
         [TASK_SAFE_WAIT_FRAME_UP] = "抬框等待",
         [TASK_RESTORE_FRONT_VIEW] = "摄像头回正",
@@ -266,22 +350,18 @@ void App_Task_Pro(void) {
         [TASK_SAFE_APPROACH_PLACE] = "按红区Y前后对准",
         [TASK_SAFE_PAUSE] = "前进结束，停车等待",
         [TASK_SAFE_BACKWARD] = "放置后定时后退",
+        [TASK_FORWARD_SECOND] = "起步第二段直行",
+        [TASK_WAIT_FOLLOWUP_VIEW] = "等待后续正视画面",
+        [TASK_FOLLOWUP_SIMULATE_PLACE] = "模拟投放",
     };
     static int last_logged_state = -1; // 保存上一次打印的状态。-1 表示开机后还没有打印过。
-    static enum {
-        MESS_UP_ALIGN_BLOCKS,
-        MESS_UP_FIRST_FORWARD,
-        MESS_UP_FIRST_REVERSE,
-        MESS_UP_TURN_LEFT,
-        MESS_UP_SECOND_FORWARD,
-        MESS_UP_SECOND_REVERSE
-    } mess_up_phase;
-    static uint32_t mess_up_phase_start_ms; // 当前打乱定时动作的起点，单位 ms。
     static uint32_t capture_front_ready_ms; // 复检通过后镜头回正稳定时刻，单位 ms。
+    static uint16_t capture_front_view_id = GREEN_CAPTURE_FRONT_VIEW_ID; // 首趟用开机正视，后续沿用放置正视。
+    static AppTransferDestination capture_destination; // 后续第二次复检通过后确认的红区去向。
     static uint32_t place_front_servo_start_ms;
     static uint32_t place_front_view_sent_ms;
     static uint8_t place_front_view_sent;
-    static uint32_t place_phase_start_ms; // 抬框等待、前进、停车或后退的当前阶段起点。
+    static uint32_t place_phase_start_ms; // 正式放置各阶段或模拟投放的起始时间。
 
     // 第一次调用和进入新状态时各打印一次，同一状态内不重复打印。
     if ((int)task_state != last_logged_state) {
@@ -291,105 +371,64 @@ void App_Task_Pro(void) {
 
     switch (task_state) {
         case TASK_WAIT_START:
-            if (App_Button_TakeKey2Press() != 0U) {
+            if (App_Button_TakeKey2Press() != 0U && followup_test_mode == 0U) {
                 App_Servo_SetAngle(&servo_1, SERVO1_FALL);
             }
             // 确认本次 KEY2 单击，读取按下时记录的场地基准航向。
             if (key2_flag == 1) {
                 key2_flag = 0;
                 start_yaw_deg = App_Button_Key2PressedYaw();
-                task_state = TASK_TURN_45;//接下来右转
-
-                Set_Angle_SP(45.0f);//设置目标角度
+                if (followup_test_mode != 0U) {
+                    place_front_servo_start_ms = HAL_GetTick();
+                    place_front_view_sent = 0U;
+                    task_state = TASK_WAIT_FOLLOWUP_VIEW;
+                } else {
+                    task_state = TASK_TURN_45;//接下来右转
+                    Set_Angle_SP(45.0f);//设置目标角度
+                }
             }
             break;
-        case TASK_TURN_45 :
-            //进行角度闭环，完成转向逻辑后进行下一步直行
-            if (App_Angle_Pro() == 1) {
-                forward_start_ms = HAL_GetTick();//计时，方便下一步定时任务
+        case TASK_TURN_45:
+            if (App_Angle_Pro() == 1U) {
+                first_forward_started = 0U;
                 task_state = TASK_FORWARD;
             }
             break;
         case TASK_FORWARD: {
-            // 起步直行沿用转向设定的 +45° 航向。
-            const uint32_t elapsed_ms = HAL_GetTick() - forward_start_ms;
-            if (elapsed_ms >= TASK_FORWARD_TIME) {
+            const uint32_t now_ms = HAL_GetTick();
+            if (first_forward_started == 0U) {
+                forward_start_ms = now_ms;
+                first_forward_started = 1U;
+            }
+            if (now_ms - forward_start_ms >= TASK_FORWARD_TIME) {
                 App_Speed_Set(0.0f, 0.0f);
-                task_state = TASK_MESS_UP;
-                mess_up_phase = MESS_UP_ALIGN_BLOCKS;
+                task_state = TASK_START_ALIGN_BLOCKS;
             } else {
                 App_Heading_Pro(START_FORWARD_SPEED_CM_S);
             }
             break;
         }
-        case TASK_MESS_UP: {
-            const uint32_t now_ms = HAL_GetTick();
-            const uint32_t elapsed_ms = now_ms - mess_up_phase_start_ms;
-            switch (mess_up_phase) {
-                case MESS_UP_ALIGN_BLOCKS: {
-                    RescueScene scene;
-                    uint16_t median_x;
-                    if (Rescue_Usart2_GetScene(&scene) == 0U || App_Get_Block_Median_X(&scene, &median_x) == 0U) {
-                        App_Find_Target_X_Pro(NULL, X_CENTER, ERR_MAX_X);
-                    } else if (App_LinePID_Pro(median_x) == 1U) {
-                        mess_up_phase_start_ms = HAL_GetTick();
-                        mess_up_phase = MESS_UP_FIRST_FORWARD;
-                        App_Speed_Set(MESS_UP_FIRST_SPEED_CM_S, MESS_UP_FIRST_SPEED_CM_S);
-                        App_Speed_Pro();
-                    }
-                    break;
-                }
-                case MESS_UP_FIRST_FORWARD:
-                    if (elapsed_ms >= MESS_UP_FIRST_FORWARD_MS) {
-                        mess_up_phase_start_ms = now_ms;
-                        mess_up_phase = MESS_UP_FIRST_REVERSE;
-                        App_Speed_Set(-MESS_UP_FIRST_SPEED_CM_S, -MESS_UP_FIRST_SPEED_CM_S);
-                    } else {
-                        App_Speed_Set(MESS_UP_FIRST_SPEED_CM_S, MESS_UP_FIRST_SPEED_CM_S);
-                    }
-                    App_Speed_Pro();
-                    break;
-                case MESS_UP_FIRST_REVERSE:
-                    if (elapsed_ms >= MESS_UP_FIRST_REVERSE_MS) {
-                        App_Speed_Set(0.0f, 0.0f);
-                        Set_Angle_SP(MESS_UP_LEFT_TURN_DEG);
-                        mess_up_phase = MESS_UP_TURN_LEFT;
-                    } else {
-                        App_Speed_Set(-MESS_UP_FIRST_SPEED_CM_S, -MESS_UP_FIRST_SPEED_CM_S);
-                        App_Speed_Pro();
-                    }
-                    break;
-                case MESS_UP_TURN_LEFT:
-                    App_Angle_Pro_Limited(MESS_UP_TURN_TOL_DEG, MESS_UP_TURN_MIN_SPEED_CM_S);
-                    if (motor_angle_done == 1U) {
-                        mess_up_phase_start_ms = HAL_GetTick();
-                        mess_up_phase = MESS_UP_SECOND_FORWARD;
-                        App_Speed_Set(MESS_UP_SWEEP_SPEED_CM_S, MESS_UP_SWEEP_SPEED_CM_S);
-                    }
-                    break;
-                case MESS_UP_SECOND_FORWARD:
-                    if (elapsed_ms >= MESS_UP_SECOND_FORWARD_MS) {
-                        mess_up_phase_start_ms = now_ms;
-                        mess_up_phase = MESS_UP_SECOND_REVERSE;
-                        App_Speed_Set(-MESS_UP_SWEEP_SPEED_CM_S, -MESS_UP_SWEEP_SPEED_CM_S);
-                    } else {
-                        App_Speed_Set(MESS_UP_SWEEP_SPEED_CM_S, MESS_UP_SWEEP_SPEED_CM_S);
-                    }
-                    App_Speed_Pro();
-                    break;
-                case MESS_UP_SECOND_REVERSE:
-                    if (elapsed_ms >= MESS_UP_SECOND_REVERSE_MS) {
-                        App_Speed_Set(0.0f, 0.0f);
-                        App_Green_Capture_Start();
-                        task_state = TASK_FIND_FIVE_FIRST;
-                    } else {
-                        App_Speed_Set(-MESS_UP_SWEEP_SPEED_CM_S, -MESS_UP_SWEEP_SPEED_CM_S);
-                        App_Speed_Pro();
-                    }
-                    break;
+        case TASK_START_ALIGN_BLOCKS: {
+            RescueScene scene;
+            uint16_t median_x;
+            if (Rescue_Usart2_GetScene(&scene) == 0U || App_Get_Block_Median_X(&scene, &median_x) == 0U) {
+                App_Find_Target_X_Pro(NULL, X_CENTER, ERR_MAX_X);
+            } else if (App_LinePID_Pro(median_x) == 1U) {
+                Set_Angle_SP(0.0f);
+                forward_start_ms = HAL_GetTick();
+                task_state = TASK_FORWARD_SECOND;
+                App_Heading_Pro(START_FORWARD_SECOND_SPEED_CM_S);
             }
             break;
         }
+        case TASK_FORWARD_SECOND:
+            if (HAL_GetTick() - forward_start_ms >= TASK_FORWARD_SECOND_TIME) {
+                App_Green_Capture_Start();
+                task_state = TASK_FIND_FIVE_FIRST;
+            } else {
+                App_Heading_Pro(START_FORWARD_SECOND_SPEED_CM_S);
+            }
+            break;
         case TASK_FIND_FIVE_FIRST:
         case TASK_CHECK_FIRST:
         case TASK_MESS_UP_ALL:
@@ -413,14 +452,42 @@ void App_Task_Pro(void) {
             }
             break;
 
-        case TASK_CHECK://后续捕捉到物块复检
-
+        case TASK_FIND_FIVE:
+        case TASK_CHECK:
+            switch (App_Followup_Capture_Pro(capture_front_view_id, &capture_front_ready_ms,
+                                            &capture_destination)) {
+                case GREEN_SELECT_TEST_CHECK:
+                case GREEN_SELECT_TEST_RECHECK_REVERSE:
+                case GREEN_SELECT_TEST_CHECK_AFTER_REVERSE:
+                    task_state = TASK_CHECK;
+                    break;
+                case GREEN_SELECT_TEST_WAIT_FRONT:
+                    if (followup_test_mode != 0U) {
+                        App_Speed_Set(0.0f, 0.0f);
+                        place_phase_start_ms = HAL_GetTick();
+                        task_state = TASK_FOLLOWUP_SIMULATE_PLACE;
+                    } else {
+                        task_state = TASK_CHECK;
+                    }
+                    break;
+                case GREEN_SELECT_TEST_PASSED:
+                    task_state = (TaskState)capture_destination;
+                    break;
+                default:
+                    task_state = TASK_FIND_FIVE;
+                    break;
+            }
+            break;
+        case TASK_FOLLOWUP_SIMULATE_PLACE:
+            if (HAL_GetTick() - place_phase_start_ms >= FOLLOWUP_SIMULATE_PLACE_MS) {
+                App_Task_Start_Followup(&capture_front_view_id, &capture_destination);
+            }
             break;
         case TASK_FIND_SAFE_SUPPLIES:
         case TASK_FIND_SAFE_INJURED: {
             const float side_target_x = task_state == TASK_FIND_SAFE_SUPPLIES
                 ? SAFE_ANGLE_X_CENTER : SAFE_ANGLE_X_CENTER_R;
-            if (App_Align_Safe_Pro(start_yaw_deg, SAFE_ALIGN_TARGET_TYPE, GREEN_CAPTURE_FRONT_VIEW_ID,
+            if (App_Align_Safe_Pro(start_yaw_deg, SAFE_ALIGN_TARGET_TYPE, capture_front_view_id,
                                     capture_front_ready_ms, side_target_x,
                                    SAFE_SIDE_SERVO_DEG, SAFE_SIDE_SETTLE_MS) == 1U) {
                 App_Servo_SetAngle(&servo_3, BASIC_SERVO_3_DEG);
@@ -436,12 +503,17 @@ void App_Task_Pro(void) {
                 task_state = TASK_SAFE_WAIT_PLACE_VIEW;
             }
             break;
+        case TASK_WAIT_FOLLOWUP_VIEW:
         case TASK_SAFE_WAIT_PLACE_VIEW:
             if (HAL_GetTick() - place_front_servo_start_ms < FRONT_SERVO_SETTLE_MS) {
                 break;
             }
             if (place_front_view_sent != 0U && App_Place_Front_View_Ready(place_front_view_sent_ms) != 0U) {
-                task_state = TASK_SAFE_APPROACH_PLACE;
+                if (task_state == TASK_WAIT_FOLLOWUP_VIEW) {
+                    App_Task_Start_Followup(&capture_front_view_id, &capture_destination);
+                } else {
+                    task_state = TASK_SAFE_APPROACH_PLACE;
+                }
                 break;
             }
             PERIODIC_START(PlaceFrontContext, RESCUE_VISION_TIMEOUT_MS)
@@ -504,8 +576,7 @@ void App_Task_Pro(void) {
             break;
         case TASK_SAFE_BACKWARD:
             if (HAL_GetTick() - place_phase_start_ms >= SAFE_BACKWARD_TIME_MS) {
-                App_Speed_Set(0.0f, 0.0f);
-                task_state = TASK_END;
+                App_Task_Start_Followup(&capture_front_view_id, &capture_destination);
             } else {
                 App_Speed_Set(-SAFE_BACKWARD_SPEED, -SAFE_BACKWARD_SPEED);
                 App_Speed_Pro();

@@ -21,17 +21,20 @@
 #include "usart.h"
 
 #define START_FORWARD_SPEED_CM_S 30.0f // 起步转向到位后沿设定航向直行的基础速度，单位 cm/s。
-#define START_FORWARD_SECOND_SPEED_CM_S 40.0f // 对准物块中心后的第二段基础速度，单位 cm/s。
+#define START_FORWARD_SECOND_SPEED_CM_S 48.0f // 对准物块中心后的第二段基础速度，单位 cm/s。
+#define START_SECOND_TURN_DEG 90.0f // 第二段直行后的相对左转角，单位度。
+#define START_FORWARD_REVERSE_SPEED_CM_S 50.0f // 左转后的前进和倒车基础速度幅值，单位 cm/s。
+#define START_FRAME_SETTLE_MS 500U // 第一段直行完成后等待前框落下的时间，单位 ms。
 
 #define CHECK_MAX_FRAMES 10U
 #define CHECK_REQUIRED_FRAMES 5U // 确认载荷类别或累计需打散的失败所用帧数。
 #define FRONT_SERVO_SETTLE_MS 500U // 放置前镜头偏航回正的稳定等待时间，单位 ms。
 #define SAFE_PLACE_FRONT_VIEW_ID 3U // 最终转向且镜头回正后，请求的放置正视视角编号。
-#define FOLLOWUP_SIMULATE_PLACE_MS 3000U // 后续测试双检通过后原地停车的时间，单位 ms。
+#define FOLLOWUP_SIMULATE_PLACE_MS 3000U // 后续测试复检通过后原地停车的时间，单位 ms。
 #define SAFE_PLACE_Y_PX 340.0f // 放置前正视红区检测框中心 cy 的目标值，单位 px。
 #define SAFE_PLACE_Y_TOL_PX 30.0f // 放置前 cy 偏离目标 Y 的双向容差，单位 px，含边界。
 #define SAFE_FRAME_SETTLE_MS 500U // 放置位置对准并抬框后，停车等待前框动作的时间，单位 ms。
-#define SAFE_FORWARD_TIME_MS 700U // 抬框等待结束后，放置前行的持续时间，单位 ms。
+#define SAFE_FORWARD_TIME_MS 800U // 抬框等待结束后，放置前行的持续时间，单位 ms。
 #define SAFE_FORWARD_SPEED 30.0f // 放置前按 Y 修正及抬框后定时前进的两轮目标速度绝对值，单位 cm/s。
 #define SAFE_PAUSE_TIME_MS 700U // 放置后前进结束到开始后退之间的停车时间，单位 ms。
 #define SAFE_BACKWARD_TIME_MS 2000U // 放置后停车间隔结束到退回停车的持续时间，单位 ms。
@@ -149,7 +152,7 @@ static FirstCheckResult App_Check_Load_Result(uint8_t supplies_frames, uint8_t i
 }
 
 /**
- * @brief 推进一次落框后的复检，复用低头等待、收帧去重及超时。
+ * @brief 在落框后退完成并停车后推进复检，复用低头等待、收帧去重及超时。
  * @param front_view_id 捕捉时的视角编号，复检只使用同编号完整新帧。
  * @param destination 首趟传 NULL，后续复检传去向输出指针。
  * @return 等待、通过或失败。终态清除内部阶段，下一次调用从新一轮低头开始。
@@ -245,7 +248,7 @@ static FirstCheckResult App_Check_Load_Pro(uint16_t front_view_id, AppTransferDe
 }
 
 /**
- * @brief 每轮推进首趟落框后的复检，按原有单绿和多物品规则判定。
+ * @brief 每轮推进首趟后退停车后的复检，按单绿和多物品规则判定。
  * @param front_view_id 捕捉时的视角编号，复检期间只使用同编号完整新帧。
  * @return 等待、通过或失败。终态重置复检，供下一次调用开启新一轮。
  */
@@ -353,15 +356,20 @@ void App_Task_Pro(void) {
         [TASK_FORWARD_SECOND] = "起步第二段直行",
         [TASK_WAIT_FOLLOWUP_VIEW] = "等待后续正视画面",
         [TASK_FOLLOWUP_SIMULATE_PLACE] = "模拟投放",
+        [TASK_START_WAIT_FRAME_DOWN] = "等待前框落下",
+        [TASK_START_BACKWARD] = "起步定时后退",
+        [TASK_START_TURN_90] = "第二段直行后左转90度",
+        [TASK_START_FORWARD_AFTER_TURN] = "左转后定时前进",
     };
     static int last_logged_state = -1; // 保存上一次打印的状态。-1 表示开机后还没有打印过。
     static uint32_t capture_front_ready_ms; // 复检通过后镜头回正稳定时刻，单位 ms。
     static uint16_t capture_front_view_id = GREEN_CAPTURE_FRONT_VIEW_ID; // 首趟用开机正视，后续沿用放置正视。
-    static AppTransferDestination capture_destination; // 后续第二次复检通过后确认的红区去向。
+    static AppTransferDestination capture_destination; // 后续复检通过后确认的红区去向。
     static uint32_t place_front_servo_start_ms;
     static uint32_t place_front_view_sent_ms;
     static uint8_t place_front_view_sent;
     static uint32_t place_phase_start_ms; // 正式放置各阶段或模拟投放的起始时间。
+    static uint32_t start_frame_down_ms; // 起步下发落框角的时刻，单位 ms。
 
     // 第一次调用和进入新状态时各打印一次，同一状态内不重复打印。
     if ((int)task_state != last_logged_state) {
@@ -371,9 +379,7 @@ void App_Task_Pro(void) {
 
     switch (task_state) {
         case TASK_WAIT_START:
-            if (App_Button_TakeKey2Press() != 0U && followup_test_mode == 0U) {
-                App_Servo_SetAngle(&servo_1, SERVO1_FALL);
-            }
+            (void)App_Button_TakeKey2Press();
             // 确认本次 KEY2 单击，读取按下时记录的场地基准航向。
             if (key2_flag == 1) {
                 key2_flag = 0;
@@ -383,7 +389,7 @@ void App_Task_Pro(void) {
                     place_front_view_sent = 0U;
                     task_state = TASK_WAIT_FOLLOWUP_VIEW;
                 } else {
-                    task_state = TASK_TURN_45;//接下来右转
+                    task_state = TASK_TURN_45;//接下来左转
                     Set_Angle_SP(45.0f);//设置目标角度
                 }
             }
@@ -402,12 +408,19 @@ void App_Task_Pro(void) {
             }
             if (now_ms - forward_start_ms >= TASK_FORWARD_TIME) {
                 App_Speed_Set(0.0f, 0.0f);
-                task_state = TASK_START_ALIGN_BLOCKS;
+                App_Servo_SetAngle(&servo_1, SERVO1_FALL);
+                start_frame_down_ms = HAL_GetTick();
+                task_state = TASK_START_WAIT_FRAME_DOWN;
             } else {
                 App_Heading_Pro(START_FORWARD_SPEED_CM_S);
             }
             break;
         }
+        case TASK_START_WAIT_FRAME_DOWN:
+            if (HAL_GetTick() - start_frame_down_ms >= START_FRAME_SETTLE_MS) {
+                task_state = TASK_START_ALIGN_BLOCKS;
+            }
+            break;
         case TASK_START_ALIGN_BLOCKS: {
             RescueScene scene;
             uint16_t median_x;
@@ -423,10 +436,35 @@ void App_Task_Pro(void) {
         }
         case TASK_FORWARD_SECOND:
             if (HAL_GetTick() - forward_start_ms >= TASK_FORWARD_SECOND_TIME) {
+                App_Speed_Set(0.0f, 0.0f);
+                Set_Angle_SP(START_SECOND_TURN_DEG);
+                task_state = TASK_START_TURN_90;
+            } else {
+                App_Heading_Pro(START_FORWARD_SECOND_SPEED_CM_S);
+            }
+            break;
+        case TASK_START_TURN_90:
+            if (App_Angle_Pro() == 1U) {
+                forward_start_ms = HAL_GetTick();
+                task_state = TASK_START_FORWARD_AFTER_TURN;
+                App_Heading_Pro(START_FORWARD_REVERSE_SPEED_CM_S);
+            }
+            break;
+        case TASK_START_FORWARD_AFTER_TURN:
+            if (HAL_GetTick() - forward_start_ms >= TASK_START_FORWARD_AFTER_TURN_TIME_MS) {
+                forward_start_ms = HAL_GetTick();
+                task_state = TASK_START_BACKWARD;
+                App_Heading_Pro(-START_FORWARD_REVERSE_SPEED_CM_S);
+            } else {
+                App_Heading_Pro(START_FORWARD_REVERSE_SPEED_CM_S);
+            }
+            break;
+        case TASK_START_BACKWARD:
+            if (HAL_GetTick() - forward_start_ms >= TASK_START_BACKWARD_TIME_MS) {
                 App_Green_Capture_Start();
                 task_state = TASK_FIND_FIVE_FIRST;
             } else {
-                App_Heading_Pro(START_FORWARD_SECOND_SPEED_CM_S);
+                App_Heading_Pro(-START_FORWARD_REVERSE_SPEED_CM_S);
             }
             break;
         case TASK_FIND_FIVE_FIRST:
@@ -434,7 +472,9 @@ void App_Task_Pro(void) {
         case TASK_MESS_UP_ALL:
         case TASK_RESTORE_FRONT_VIEW:
             switch (App_Green_Capture_Pro(&capture_front_ready_ms)) {
-                case GREEN_SELECT_TEST_CHECK:
+                case GREEN_SELECT_TEST_WAIT_CAPTURE_FRAME_DOWN:
+                case GREEN_SELECT_TEST_RECHECK_REVERSE:
+                case GREEN_SELECT_TEST_CHECK_AFTER_REVERSE:
                     task_state = TASK_CHECK_FIRST;
                     break;
                 case GREEN_SELECT_TEST_WAIT_RESTART:
@@ -456,7 +496,7 @@ void App_Task_Pro(void) {
         case TASK_CHECK:
             switch (App_Followup_Capture_Pro(capture_front_view_id, &capture_front_ready_ms,
                                             &capture_destination)) {
-                case GREEN_SELECT_TEST_CHECK:
+                case GREEN_SELECT_TEST_WAIT_CAPTURE_FRAME_DOWN:
                 case GREEN_SELECT_TEST_RECHECK_REVERSE:
                 case GREEN_SELECT_TEST_CHECK_AFTER_REVERSE:
                     task_state = TASK_CHECK;

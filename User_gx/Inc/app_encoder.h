@@ -39,6 +39,7 @@
 
 int64_t App_Encoder_GetEncoder_L(void);//读取左编码器的值
 int64_t App_Encoder_GetEncoder_R(void);
+void App_Encoder_GetCounts(int64_t *left, int64_t *right);
 
 float App_Encoder_GetPos_L(void);//读取左编码器的位置
 float App_Encoder_GetPos_R(void);

@@ -49,4 +49,5 @@ void IMU_CalibrateOffset(void);
 
 /* 获取校准后的角度 */
 void IMU_GetAnglesCalibrated(float *out_roll, float *out_pinch, float *out_yaw);
+uint8_t IMU_GetFreshYaw(float *yaw, uint32_t max_age_ms);
 #endif /* __JY901S_H */

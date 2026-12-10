@@ -30,6 +30,13 @@
             "cacheVariables": {
                 "RESCUE_MANUAL_CONTROL": true
             }
+        },
+        {
+            "name": "VioSafeTest",
+            "inherits": "Debug",
+            "cacheVariables": {
+                "RESCUE_VIO_SAFE_TEST": true
+            }
         }
     ],
     "buildPresets": [
@@ -44,6 +51,10 @@
         {
             "name": "ManualDebug",
             "configurePreset": "ManualDebug"
+        },
+        {
+            "name": "VioSafeTest",
+            "configurePreset": "VioSafeTest"
         }
     ]
 }

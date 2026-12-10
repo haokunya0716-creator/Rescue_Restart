@@ -37,6 +37,20 @@ int64_t App_Encoder_GetEncoder_R(void){
     return encoder_R;
 }
 
+/**
+ * @brief 用短临界区同时读取左右轮的 64 位编码器累计值。
+ * @param left 左轮输出，单位脉冲。
+ * @param right 右轮输出，单位脉冲。
+ */
+void App_Encoder_GetCounts(int64_t *left, int64_t *right)
+{
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    *left = encoder_L;
+    *right = encoder_R;
+    __set_PRIMASK(primask);
+}
+
 
 //减速比 30613.0f / 1500.0f ~= 20.4
 //轮胎转一圈，磁圈转20.4圈（减速比），共有11个对极，所以磁圈转一圈encoder加(30613.0f / 1500.0f)*22.0f

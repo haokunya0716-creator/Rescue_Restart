@@ -7,12 +7,12 @@
 
 #include "main.h"
 
-#define X_CENTER 670.0f//视野中，中心坐标对应的x
-#define Y_CENTER 550.0f//视野中，物块在框中对应的y
+#define X_CENTER 650.0f//视野中，中心坐标对应的x
+#define Y_CENTER 600.0f//视野中，物块在框中对应的y
 
-#define ERR_MAX_X 35.0f // 对准时 X 允许的最大偏差，单位为像素
-#define ERR_MAX_Y 20.0f // 靠近时 Y 允许的最大偏差，单位为像素
-#define APPROACH_DEFAULT_Y_KP 0.2f // 物块和旧版红区测试的 Y 比例系数，单位 (cm/s)/px。
+#define ERR_MAX_X 60.0f // 对准时 X 允许的最大偏差，单位为像素
+#define ERR_MAX_Y 40.0f // 靠近时 Y 允许的最大偏差，单位为像素
+#define APPROACH_DEFAULT_Y_KP 0.15f // 物块和旧版红区测试的 Y 比例系数，单位 (cm/s)/px。
 #define BLOCK_APPROACH_MAX_SPEED_CM_S 60.0f // 物块靠近的前后基础速度上限。
 #define LINE_PID_SPEED_COMP_CM_S 3.0f // 视觉 X/Y 非零速度的死区补偿量，单位 cm/s。
 

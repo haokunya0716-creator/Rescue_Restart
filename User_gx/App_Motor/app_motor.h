@@ -22,6 +22,7 @@ void Set_Angle_SP(float angle_ref);
 
 /* angle_target 为陀螺仪坐标系下的绝对目标角度，单位：度。 */
 void Set_Angle_Target(float angle_target);
+void Set_Angle_From_Reference(float base_deg, float turn_deg);
 
 /* position_ref 为相对当前位置的位移目标，单位：cm。 */
 void Set_Position_SP(float position_ref);

@@ -53,6 +53,13 @@ uint8_t Rescue_Usart2_LinkOnline(void);
  */
 uint8_t Rescue_Usart2_SendViewContext(uint16_t view_id, int16_t yaw_deci_deg);
 
+/* 以下路线接口均由主循环调用。发送成功返回 1。 */
+uint8_t Rescue_Usart2_SendRouteRequest(uint32_t req, uint8_t zone);
+uint8_t Rescue_Usart2_SendRouteDone(uint32_t req);
+void Rescue_Usart2_ExpectRouteResponse(uint8_t command, uint32_t req);
+uint8_t Rescue_Usart2_TakeRouteReply(RescueRouteReply *out);
+uint8_t Rescue_Usart2_TakeRouteReview(RescueRouteReview *out);
+
 uint32_t Rescue_Usart2_DroppedCount(void);
 uint32_t Rescue_Usart2_ParseErrorCount(void);
 uint32_t Rescue_Usart2_BadDataCount(void);

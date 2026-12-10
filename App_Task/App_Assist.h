@@ -11,11 +11,11 @@
 
 #define SAFE_SIDE_SETTLE_MS 500U // 下发右视舵机角度后等待舵机稳定的时间，单位 ms。
 #define SAFE_ANGLE_X_CENTER 680.0f // 右侧视时，安全区中心对准物资放置区所对应的目标 X，单位 px。
-#define SAFE_ANGLE_X_CENTER_R 380.0f // 右侧视时，安全区中心对准伤员放置区所对应的目标 X，单位 px
+#define SAFE_ANGLE_X_CENTER_R 410.0f // 右侧视时，安全区中心对准伤员放置区所对应的目标 X，单位 px
 
 #define GREEN_CAPTURE_FRONT_VIEW_ID 1U // 开机正视及首次捕捉、复检的视角编号。
 
-#define ALIGN_TEST_X_KP         0.4f   // X 每偏差 1 像素，对应 0.5 cm/s 的前后速度修正
+#define ALIGN_TEST_X_KP         0.6f   // X 每偏差 1 像素，对应 0.5 cm/s 的前后速度修正
 #define ALIGN_TEST_X_TOL_PX    5.0f   // X 偏差绝对值 ≤ 5 像素时到位
 
 #define ALIGN_TEST_RED_CENTER_X_PX      530   // 红色安全区的目标中心 X，单位 px
@@ -28,13 +28,26 @@ typedef enum {
     SAFE_ALIGN_TEST_ALIGNED,
 } SafeAlignTestStatus;
 
-/* KEY2 单击后搜索红区并正视靠近，X、Y 到位停车。 */
+/* 正式任务与 RESCUE_MODE_TURN_TEST 共用的正视找区参数。 */
+#define TURN_TEST_DRIVE_SPEED_CM_S 35.0f // 搜索直行的航向闭环基础速度，单位 cm/s。
+#define TURN_TEST_DRIVE_LIMIT_MM 300.0f // 每段搜索直行的最大距离，单位 mm（30 cm）。
+#define TURN_TEST_SWEEP_HALF_DEG 45.0f // 相对按下时航向 x 的单侧扫描角度，单位度。
+#define TURN_TEST_TARGET_LOST_MS 250U // 从最后一张有效红区画面收完起算的判丢时限，单位 ms。
+#define TURN_TEST_LOST_DRIVE_SPEED_CM_S 30.0f // 判丢后沿当前航向找红区的基础速度，单位 cm/s。
+#define TURN_TEST_LOST_DRIVE_MS 1000U // 判丢后从开始前进起算的找区时限，单位 ms。
+#define TURN_TEST_MIN_DETECT_Y_PX 180U // 进入正视粗对准所需的最小红区中心 Y，单位 px，含下界。
+#define TURN_TEST_CONFIRM_FRAME_COUNT 0U // 进入粗对准需要连续检出合格红区的新画面数。
+#define TURN_TEST_APPROACH_WINDOW_FRAMES 10U // 粗靠近到位统计的滑动窗口帧数。
+#define TURN_TEST_APPROACH_PASS_FRAMES 4U // 窗口内判成功所需的最少 X、Y 同时到位帧数。
+
+/* KEY2 按下后以当时航向为基准搜索红区并正视靠近，X、Y 到位停车。 */
 void App_Key2_Turn_Test_Pro(void);
 extern volatile float turn_test_approach_y_kp; // 红区测试的 Y 比例系数，单位 (cm/s)/px。
 
 extern volatile uint8_t repeat_align_done;
 extern volatile uint16_t repeat_divider_x_px;
 void App_Key2_Repeat_Turn_Test_Pro(void);
+extern volatile int32_t green_align_target_y_px; // 绿块对准测试的 Ozone 目标 Y，单位 px。
 void App_Green_Align_Test_Pro(void);
 
 typedef enum {
@@ -45,13 +58,14 @@ typedef enum {
     GREEN_SELECT_TEST_WAIT_FRAME_UP,
     GREEN_SELECT_TEST_IMPACT = 5, // 沿用 Ozone 的打乱状态编号。
     GREEN_SELECT_TEST_WAIT_RESTART,
-    GREEN_SELECT_TEST_CHECK,
+    GREEN_SELECT_TEST_WAIT_CAPTURE_FRAME_DOWN, // 捕捉到位落框后停车等舵机稳定。
     GREEN_SELECT_TEST_WAIT_FRONT,
     GREEN_SELECT_TEST_PASSED,
     GREEN_SELECT_TEST_WAIT_FRAME_DOWN,
     GREEN_SELECT_TEST_RECHECK_REVERSE,
     GREEN_SELECT_TEST_CHECK_AFTER_REVERSE,
     GREEN_SELECT_TEST_SIMULATE_PLACE,
+    GREEN_SELECT_TEST_WAIT_FRAME_DOWN_TO_SEARCH,
 } GreenSelectTestState;
 
 extern volatile GreenSelectTestState green_select_test_state;
@@ -74,10 +88,9 @@ uint8_t App_Align_Safe_X_Pro(void);
 /* 每轮搜索红色安全区，先对准 X，再靠近至 XY 到位。丢失后从 X 重新开始，停车到位返回 1。 */
 uint8_t App_Align_Safe_XY_Pro(void);
 
-void App_Search_Safe_Zone(void);
-
 /*
- * 从原地搜索到横向对准，每轮推进一步。返回 0 表示仍在处理，1 表示已对准并停车。
+ * 先转到起始航向对面并停车等待 400 ms，再搜索、粗对准和右视对准。每轮推进一步。
+ * 返回 0 表示仍在处理，1 表示已对准并停车。
  * start_yaw_deg 为 KEY2 按下时的校准航向，单位度。target_type 为视觉协议中的目标安全区类别。
  * front_view_id 为抓块时记录的视角编号。front_ready_ms 为相机回正稳定时刻，单位 ms。
  * side_target_x 为右视红区和分割线共用的对准目标 X，单位 px。

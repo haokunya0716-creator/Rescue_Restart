@@ -28,6 +28,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
 option(RESCUE_MANUAL_CONTROL "Build the USART1 manual driving firmware" OFF)
+option(RESCUE_VIO_SAFE_TEST "Build the USART2 VIO safe-zone route test firmware" OFF)
 
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
@@ -138,6 +139,14 @@ if(RESCUE_MANUAL_CONTROL)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE RESCUE_MANUAL_CONTROL)
 endif()
 
+if(RESCUE_VIO_SAFE_TEST)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        RESCUE_MODE=RESCUE_MODE_VIO_SAFE_TEST HAL_RNG_MODULE_ENABLED)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+        App_Task/VioSafeTest/App_VioSafeTest.c
+        Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rng.c)
+endif()
+
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 
@@ -146,7 +155,7 @@ add_library(app_block_crowd STATIC
     App_Task/App_BlockCrowd.h
 )
 target_include_directories(app_block_crowd PUBLIC App_Task User_gx/App_Protocol)
-target_include_directories(app_block_crowd PRIVATE User_gx/App_Motor User_gx/App_Servo)
+target_include_directories(app_block_crowd PRIVATE User_gx/App_Motor User_gx/App_Servo User_gx/Inc MyLib/Inc)
 target_link_libraries(app_block_crowd PRIVATE stm32cubemx)
 
 # 保留独立判定函数及其引用的阈值，供 Debug ELF 中的 Ozone 调参使用。

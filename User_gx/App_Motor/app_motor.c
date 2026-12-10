@@ -248,7 +248,7 @@ void App_Motor_Init(void)
     PID_Init(&pid_position_mid, 0.0f, 0.0f, 0.0f);
     PID_LimitConfig(&pid_position_mid, 70.0f, -70.0f);
 
-    PID_Init(&pid_angle_yaw, 0.65f, 0.3f, 0.0f);
+    PID_Init(&pid_angle_yaw, 0.7f, 0.3f, 0.0f);
     /*
      * 当前角度环使用 Kp=0.9、Ki=0、Kd=0，后续可以根据小车响应继续调参。
      */
@@ -352,6 +352,17 @@ void Set_Angle_Target(float angle_target)
     motor_angle_done = 0;
 }
 
+/**
+ * @brief 按已记录的航向设置相对转向目标，并保留指定的半圈转向方向。
+ * @param base_deg 请求时或上一段结束时记录的航向，单位度。
+ * @param turn_deg 相对基础航向的转角，范围 -180 至 180 度，正值对应左转。
+ */
+void Set_Angle_From_Reference(float base_deg, float turn_deg)
+{
+    Set_Angle_Target(base_deg + turn_deg);
+    turn_error = turn_deg - App_Motor_AngleError(angle_yaw, base_deg);
+}
+
 /*
  * @简介：设置相对当前位置的位置目标，并保持当前偏航角。
  * @参数：position_ref 相对当前位置的位移目标，单位：cm。
@@ -409,7 +420,7 @@ void Set_Position_Angle_SP(float position_ref, float angle_ref)
  */
 uint8_t App_Angle_Pro(void)
 {
-    App_Angle_Pro_Limited(1.5f, 2.0f);
+    App_Angle_Pro_Limited(2.0f, 2.0f);
 
     return motor_angle_done;
 }

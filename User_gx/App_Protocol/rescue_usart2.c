@@ -25,6 +25,14 @@ static uint32_t last_link_ms;
 static uint8_t link_seen;
 static RescueScene latest_scene;
 static uint8_t scene_seen;
+static uint8_t tx_sequence;
+static uint32_t route_req;
+static uint8_t route_command;
+static uint8_t route_pending;
+static union {
+    RescueRouteReply reply;
+    RescueRouteReview review;
+} route_response;
 
 uint8_t Rescue_Usart2_Start(void)
 {
@@ -40,6 +48,8 @@ uint8_t Rescue_Usart2_Start(void)
     bad_data_count = 0U;
     link_seen = 0U;
     scene_seen = 0U;
+    tx_sequence = 0U;
+    Rescue_Usart2_ExpectRouteResponse(0U, 0U);
     camera_rx.last_byte_ms = HAL_GetTick();
     last_link_ms = camera_rx.last_byte_ms;
     return App_UartRx_Arm(&camera_rx);
@@ -71,11 +81,118 @@ uint8_t Rescue_Usart2_SendViewContext(uint16_t view_id, int16_t yaw_deci_deg)
         return 0U;
     }
     frame.command = RESCUE_CMD_VIEW_CONTEXT;
-    frame.sequence = (uint8_t)view_id;
+    frame.sequence = tx_sequence++;
     frame.length = 4U;
     Rescue_WriteU16(frame.payload, view_id);
     Rescue_WriteI16(frame.payload + 2, yaw_deci_deg);
     return Rescue_Usart2_SendFrame(&frame);
+}
+
+/**
+ * @brief 从主循环通过 USART2 发送一次路线请求。
+ * @param req 非零请求号，传输重发时沿用原值。
+ * @param zone 目标半区，十进制 10 至 13。
+ * @return 1 表示已发送，0 表示参数或发送失败。
+ */
+uint8_t Rescue_Usart2_SendRouteRequest(uint32_t req, uint8_t zone)
+{
+    if (req == 0U || zone < RESCUE_OBJECT_RED_SUPPLY_ZONE ||
+        zone > RESCUE_OBJECT_BLUE_CASUALTY_ZONE) {
+        return 0U;
+    }
+    RescueFrame frame;
+    frame.command = RESCUE_CMD_ROUTE_REQUEST;
+    frame.sequence = tx_sequence++;
+    frame.length = 5U;
+    Rescue_WriteU32(frame.payload, req);
+    frame.payload[4] = zone;
+    return Rescue_Usart2_SendFrame(&frame);
+}
+
+/**
+ * @brief 从主循环通知视觉本请求的整条路线已执行并下发双轮零速。
+ * @param req 非零请求号，与当前路线请求一致。
+ * @return 1 表示已发送，0 表示参数或发送失败。
+ */
+uint8_t Rescue_Usart2_SendRouteDone(uint32_t req)
+{
+    if (req == 0U) {
+        return 0U;
+    }
+    RescueFrame frame;
+    frame.command = RESCUE_CMD_ROUTE_DONE;
+    frame.sequence = tx_sequence++;
+    frame.length = 4U;
+    Rescue_WriteU32(frame.payload, req);
+    return Rescue_Usart2_SendFrame(&frame);
+}
+
+/**
+ * @brief 在发送前设置唯一可接收的路线答复并清除旧缓存。
+ * @param command 期望的 0x31 或 0x33；关闭等待时传 0。
+ * @param req 本阶段活动请求号，传 0 关闭等待。
+ */
+void Rescue_Usart2_ExpectRouteResponse(uint8_t command, uint32_t req)
+{
+    route_req = req;
+    route_command = command;
+    route_pending = 0U;
+}
+
+/**
+ * @brief 取走本阶段匹配的第一条路线答复并关闭等待。
+ * @param out 路线答复输出，调用者提供有效地址。
+ * @return 1 表示取到答复；0 表示当前无答复。
+ */
+uint8_t Rescue_Usart2_TakeRouteReply(RescueRouteReply *out)
+{
+    if (route_command != RESCUE_CMD_ROUTE_REPLY || route_pending == 0U) {
+        return 0U;
+    }
+    *out = route_response.reply;
+    Rescue_Usart2_ExpectRouteResponse(0U, 0U);
+    return 1U;
+}
+
+/**
+ * @brief 取走本阶段匹配的第一条终点复核并关闭等待。
+ * @param out 复核输出，调用者提供有效地址。
+ * @return 1 表示取到答复；0 表示当前无答复。
+ */
+uint8_t Rescue_Usart2_TakeRouteReview(RescueRouteReview *out)
+{
+    if (route_command != RESCUE_CMD_ROUTE_REVIEW || route_pending == 0U) {
+        return 0U;
+    }
+    *out = route_response.review;
+    Rescue_Usart2_ExpectRouteResponse(0U, 0U);
+    return 1U;
+}
+
+/**
+ * @brief 校验当前请求期望的第一条路线或复核答复并缓存。
+ * @param frame 已通过外层 v2 校验的 0x31 或 0x33 接收帧。
+ */
+static void Rescue_Usart2_StoreRouteResponse(const RescueFrame *frame)
+{
+    if (route_req == 0U || frame->command != route_command || route_pending != 0U) {
+        return;
+    }
+    if (frame->length < 4U) {
+        bad_data_count++;
+        return;
+    }
+    if (Rescue_ReadU32(frame->payload) != route_req) {
+        return;
+    }
+    if (frame->command == RESCUE_CMD_ROUTE_REPLY) {
+        route_pending = Rescue_DecodeRouteReply(frame, &route_response.reply);
+    } else {
+        route_pending = Rescue_DecodeRouteReview(frame, &route_response.review);
+    }
+    if (route_pending == 0U) {
+        bad_data_count++;
+    }
 }
 
 /* ISR 仅组帧和入队，不选择目标、不控制电机或舵机。 */
@@ -145,6 +262,11 @@ uint8_t Rescue_Usart2_Process(void)
 
     const uint8_t active = App_UartRx_Arm(&camera_rx);
     while (Rescue_Usart2_Pop(&received) != 0U) {
+        if (received.frame.command == RESCUE_CMD_ROUTE_REPLY ||
+            received.frame.command == RESCUE_CMD_ROUTE_REVIEW) {
+            Rescue_Usart2_StoreRouteResponse(&received.frame);
+            continue;
+        }
         /* 用 ISR 的收帧时间判断年龄，主循环积压不能使旧图像变新。 */
         if ((uint32_t)(HAL_GetTick() - received.received_ms) >=
             RESCUE_VISION_TIMEOUT_MS) {

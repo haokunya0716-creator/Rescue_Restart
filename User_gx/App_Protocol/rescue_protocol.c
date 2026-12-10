@@ -56,6 +56,67 @@ void Rescue_WriteU32(uint8_t *data, uint32_t value)
     Rescue_WriteU16(data + 2, (uint16_t)(value >> 16));
 }
 
+/**
+ * @brief 完整校验并解码 0x31 路线答复。
+ * @param frame 经 v2 分帧校验的接收帧。
+ * @param out 路线答复输出，角度单位 0.1 度、距离单位 mm。
+ * @return 1 表示整条路线合法，0 表示无效且输出不变。
+ */
+uint8_t Rescue_DecodeRouteReply(const RescueFrame *frame, RescueRouteReply *out)
+{
+    RescueRouteReply reply = {0};
+
+    if (frame == NULL || out == NULL || frame->command != RESCUE_CMD_ROUTE_REPLY ||
+        frame->length < 6U) {
+        return 0U;
+    }
+    reply.req = Rescue_ReadU32(frame->payload);
+    reply.status = frame->payload[4];
+    reply.count = frame->payload[5];
+    if (reply.req == 0U || reply.status > RESCUE_ROUTE_BAD_ZONE ||
+        reply.count > RESCUE_ROUTE_MAX_SEGMENTS || frame->length != 6U + 4U * reply.count ||
+        (reply.status != RESCUE_ROUTE_OK && reply.count != 0U)) {
+        return 0U;
+    }
+    for (uint8_t i = 0U; i < reply.count; ++i) {
+        const uint8_t *segment = frame->payload + 6U + 4U * i;
+        const int16_t turn = Rescue_ReadI16(segment);
+        if (turn < -1800 || turn > 1800) {
+            return 0U;
+        }
+        reply.segments[i].turn_deci_deg = turn;
+        reply.segments[i].distance_mm = Rescue_ReadU16(segment + 2);
+    }
+    *out = reply;
+    return 1U;
+}
+
+/**
+ * @brief 校验并解码 0x33 终点复核。
+ * @param frame 经 v2 分帧校验的接收帧。
+ * @param out 复核输出，误差单位 mm，65535 表示无有效误差。
+ * @return 1 表示复核合法，0 表示无效且输出不变。
+ */
+uint8_t Rescue_DecodeRouteReview(const RescueFrame *frame, RescueRouteReview *out)
+{
+    if (frame == NULL || out == NULL || frame->command != RESCUE_CMD_ROUTE_REVIEW ||
+        frame->length != 7U) {
+        return 0U;
+    }
+
+    const RescueRouteReview review = {
+        .req = Rescue_ReadU32(frame->payload),
+        .result = frame->payload[4],
+        .error_mm = Rescue_ReadU16(frame->payload + 5)
+    };
+    if (review.req == 0U || review.result > RESCUE_REVIEW_EXPIRED ||
+        ((review.result >= RESCUE_REVIEW_NO_POSE) != (review.error_mm == UINT16_MAX))) {
+        return 0U;
+    }
+    *out = review;
+    return 1U;
+}
+
 uint8_t Rescue_DecodeScene(const RescueFrame *frame, RescueScene *out)
 {
     RescueScene scene = {0};

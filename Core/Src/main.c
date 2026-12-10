@@ -26,6 +26,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
+
 #include "App_Assist.h"
 #include "app_button.h"
 #include "app_encoder.h"
@@ -37,6 +39,7 @@
 
 #include "app_servo.h"
 #include "app_motor.h"
+#include "app_pwm.h"
 #include "app_speed.h"
 #include "App_Task.h"
 #include "JY901S.h"
@@ -46,15 +49,16 @@
 #define RESCUE_MODE_X     1  // KEY2 测试 X
 #define RESCUE_MODE_XY    2  // KEY2 测试 XY
 #define RESCUE_MODE_WEB   3  // 网页遥控
-#define RESCUE_MODE_TURN_TEST 4  // KEY2 单击搜索红区，正视 XY 到位停车
-  //repeat_divider_x_px修改中心值，repeat_align_don为0重新开始对准
+#define RESCUE_MODE_TURN_TEST 4  // KEY2 按下搜索红区，正视 XY 到位停车
 
 #define RESCUE_MODE_REPEAT_TURN_TEST 5  // KEY2 两次单击启动，停车后通过 Ozone 重测
+//repeat_divider_x_px修改中心值，repeat_align_don为0重新开始对准
 #define RESCUE_MODE_GREEN_ALIGN_TEST 6  // 检出绿块后自动对准，供视觉 PID 调参
-#define RESCUE_MODE_GREEN_SELECT_TEST 7 // KEY2 直接按后续趟次规则启动物块筛选测试
+#define RESCUE_MODE_GREEN_SELECT_TEST 7 // KEY2 启动独立物块筛选测试
 #define RESCUE_MODE_FOLLOWUP_TEST 8 // KEY2 从正式第二趟寻块开始测试
+#define RESCUE_MODE_VIO_SAFE_TEST 9 // USART2 VIO 安全区路线测试
 #ifndef RESCUE_MODE
-#define RESCUE_MODE RESCUE_MODE_GREEN_SELECT_TEST
+#define RESCUE_MODE RESCUE_MODE_TASK
 #endif
 
 #if RESCUE_MODE == RESCUE_MODE_WEB && !defined(RESCUE_MANUAL_CONTROL)
@@ -62,6 +66,9 @@
 #endif
 #ifndef RESCUE_MANUAL_CONTROL
 #include "oled_hardware_i2c.h"
+#endif
+#if RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
+#include "VioSafeTest/App_VioSafeTest.h"
 #endif
 /* USER CODE END Includes */
 
@@ -72,6 +79,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define VISION_TYPE_PRINT_ENABLE  // 注释此行关闭 50 ms 视觉类别打印。
 
 /* USER CODE END PD */
 
@@ -101,6 +109,59 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+#if defined(VISION_TYPE_PRINT_ENABLE) && !defined(RESCUE_MANUAL_CONTROL)
+/**
+ * @brief 从主循环将最新有效视觉帧的视角和类别通过 USART1 打印为一行。
+ * @note 每 50 ms 调用一次。尚无有效帧时打印状态，发送超时沿用串口打印接口。
+ */
+static void Print_Vision_Types(void)
+{
+  RescueScene scene;
+  if (Rescue_Usart2_GetScene(&scene) == 0U) {
+    App_USART1_Printf("[vision] no_valid_frame\r\n");
+    return;
+  }
+
+  /* 每个条目为三位类别编号和一个分隔逗号预留空间。 */
+  char type_list[4U * RESCUE_MAX_OBJECTS + 1U] = "";
+  size_t type_list_length = 0U;
+  for (uint8_t i = 0U; i < scene.object_count; ++i) {
+    type_list_length += (size_t)snprintf(type_list + type_list_length,
+                                        sizeof(type_list) - type_list_length,
+                                        "%s%u", (i == 0U) ? "" : ",",
+                                        (unsigned)scene.objects[i].type);
+  }
+
+  App_USART1_Printf("[vision] view=%u types=[%s]\r\n", (unsigned)scene.view_id, type_list);
+}
+#endif
+
+#if RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
+/**
+ * @brief 通过 USART1 报告 VIO 测试中新增的 USART2 协议接收错误。
+ */
+static void Report_Vio_Protocol_Errors(void)
+{
+  static uint32_t last_parse_errors, last_bad_data, last_dropped;
+  const uint32_t parse_errors = Rescue_Usart2_ParseErrorCount();
+  const uint32_t bad_data = Rescue_Usart2_BadDataCount();
+  const uint32_t dropped = Rescue_Usart2_DroppedCount();
+
+  if (parse_errors != last_parse_errors) {
+    App_USART1_Printf("USART2 帧格式或 CRC 校验错误\r\n");
+    last_parse_errors = parse_errors;
+  }
+  if (bad_data != last_bad_data) {
+    App_USART1_Printf("USART2 消息类型或载荷不合法\r\n");
+    last_bad_data = bad_data;
+  }
+  if (dropped != last_dropped) {
+    App_USART1_Printf("USART2 接收队列已满\r\n");
+    last_dropped = dropped;
+  }
+}
+#endif
+
 #if !defined(RESCUE_MANUAL_CONTROL) && (RESCUE_MODE == RESCUE_MODE_TASK || RESCUE_MODE == RESCUE_MODE_FOLLOWUP_TEST)
 static void Show_Task_Status(void)
 {
@@ -125,9 +186,13 @@ static void Show_Task_Status(void)
     [TASK_SAFE_APPROACH_PLACE] = u"前后对准",
     [TASK_SAFE_PAUSE] = u"前进后等待",
     [TASK_SAFE_BACKWARD] = u"向后",
-    [TASK_FORWARD_SECOND] = u"定时前进",
+    [TASK_FORWARD_SECOND] = u"第二段直行",
     [TASK_WAIT_FOLLOWUP_VIEW] = u"等待正视",
     [TASK_FOLLOWUP_SIMULATE_PLACE] = u"模拟投放",
+    [TASK_START_WAIT_FRAME_DOWN] = u"等待",
+    [TASK_START_BACKWARD] = u"向后",
+    [TASK_START_TURN_90] = u"左转90度",
+    [TASK_START_FORWARD_AFTER_TURN] = u"定时前进",
   };
   static int last_state = -1;
   const TaskDisplayStatus status = App_Task_Get_Display_Status();
@@ -229,20 +294,28 @@ int main(void)
   if (!initial_view_pending) {
     (void)Rescue_Usart2_SendViewContext(GREEN_CAPTURE_FRONT_VIEW_ID, 0);
   }
+#if RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
+  App_VioSafeTest_Init();
+#endif
   App_USART1_Printf("start!\n");
-
+  //Motor_Set_R(-30);
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    //App_USART1_Printf("%f,%f,%f,%f\n",speed_l_measure,speed_l_ref,speed_r_measure,speed_r_ref);
-   // Set_Angle_Target(angle_yaw_target);
+
+    // PERIODIC_START(PRINTF_ANGLE,50)
+    // //App_USART1_Printf("%f,%f,%f,%f\n",speed_l_measure,speed_l_ref,speed_r_measure,speed_r_ref);
+    // App_USART1_Printf("%f,%f\n",angle_yaw,angle_yaw_target);
+    // PERIODIC_END
     // App_Angle_Pro();
+#if RESCUE_MODE != RESCUE_MODE_VIO_SAFE_TEST
     PERIODIC_START(PRINT,50)
-    App_USART1_Printf("%d\n",green_select_test_state);
+    //App_USART1_Printf("%d\n",green_select_test_state);
     PERIODIC_END
+#endif
     PERIODIC_START(KEY_DETECT,20)
     App_Button_Proc();
     PERIODIC_END
@@ -250,7 +323,7 @@ int main(void)
     PERIODIC_START(Toggle_LED,500)
     HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
     PERIODIC_END
-    App_Speed_Set(speed_l_ref,speed_r_ref);
+
     App_Speed_Pro();
 
     (void)App_UartRx_Arm(&imu_rx);
@@ -260,8 +333,15 @@ int main(void)
       initial_view_pending = 0U;
     }
     App_Vision_Update();
+#if defined(VISION_TYPE_PRINT_ENABLE) && !defined(RESCUE_MANUAL_CONTROL)
+    PERIODIC_START(Print_Vision, 50U)
+    Print_Vision_Types();
+    PERIODIC_END
+#endif
 #ifdef RESCUE_MANUAL_CONTROL
     App_Manual_Process();
+#elif RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
+    App_VioSafeTest_Pro();
 #elif RESCUE_MODE == RESCUE_MODE_TURN_TEST
     App_Key2_Turn_Test_Pro();
 #elif RESCUE_MODE == RESCUE_MODE_REPEAT_TURN_TEST
@@ -297,9 +377,17 @@ int main(void)
     Show_Task_Status();
     PERIODIC_END
 #endif
-#if !defined(RESCUE_MANUAL_CONTROL) && RESCUE_DEBUG_ENABLE
+#if !defined(RESCUE_MANUAL_CONTROL) && RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
+    App_UartRx_ReportChinese(&camera_rx, "USART2");
+    App_UartRx_ReportChinese(&imu_rx, "USART3");
+    Report_Vio_Protocol_Errors();
+#elif !defined(RESCUE_MANUAL_CONTROL) && RESCUE_DEBUG_ENABLE
+    PERIODIC_START(Camera_Uart_Report, 50U)
     App_UartRx_Report(&camera_rx, "USART2");
+    PERIODIC_END
+    PERIODIC_START(Imu_Uart_Report, 50U)
     App_UartRx_Report(&imu_rx, "USART3");
+    PERIODIC_END
 #endif
 
     /* USER CODE END WHILE */

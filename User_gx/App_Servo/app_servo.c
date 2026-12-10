@@ -36,7 +36,7 @@ void App_Servo_Init(void) {
     servo_3.Channel = TIM_CHANNEL_3;
 
     /* 先加载各路初始脉宽，再开启输出，避免先输出零脉宽。 */
-    App_Servo_SetAngle(&servo_1,SERVO1_FALL );
+    App_Servo_SetAngle(&servo_1,SERVO1_UP );
     App_Servo_SetAngle(&servo_2, SERVO2_FIND);
     App_Servo_SetAngle(&servo_3, BASIC_SERVO_3_DEG);
     HAL_TIM_PWM_Start(servo_1.htim, servo_1.Channel);

@@ -14,15 +14,15 @@ typedef enum
 {
     TASK_WAIT_START,          // 上电等待 KEY2 单击，按模式启动任务。
     TASK_TURN_45,             // 执行角度闭环，到位后进入第一段直行。
-    TASK_FORWARD,             // 按起步航向直行，到时停车并开始物块中心对准。
+    TASK_FORWARD,             // 抬框沿起步航向直行，到时停车并下发落框。
     TASK_FIND_FIVE_FIRST,     // 首趟绿块搜索、观察和捕捉。
     TASK_FIND_FIVE,           // 后续寻块、靠近观察、捕捉和失败恢复。
-    TASK_CHECK_FIRST,         // 前框落下后低头复检，最多检查 10 张有效帧，累计 5 帧合格即通过。
-    TASK_CHECK,               // 后续两次复检及中间后退、通过后镜头回正。
+    TASK_CHECK_FIRST,         // 首趟落框等待、后退和停车后的单次复检。
+    TASK_CHECK,               // 后续落框等待、后退、单次复检及通过后的镜头回正。
     TASK_FIND_SAFE_SUPPLIES,  // 复检确认物资，搜索红区并对准物资放置位置。
-    TASK_FIND_SAFE_INJURED,    // 后续双检确认伤员，搜索红区并对准伤员放置位置。
+    TASK_FIND_SAFE_INJURED,    // 后续复检确认伤员，搜索红区并对准伤员放置位置。
     TASK_END,                 // 预留任务结束状态。
-    TASK_START_ALIGN_BLOCKS,  // 原地对准区外物块中位 X，到位后锁定第二段直行航向。
+    TASK_START_ALIGN_BLOCKS,   // 原地对准区外物块中位 X，到位后锁定第二段直行航向。
     TASK_MESS_UP_ALL,          // 首次复检失败后的抬框、后退、落框及可选打乱。
     TASK_SAFE_WAIT_FRAME_UP,   // 放置 Y 到位后已下发抬框，停车等待舵机动作。
     TASK_RESTORE_FRONT_VIEW,   // 首次复检通过后停车等待镜头回正。
@@ -32,9 +32,13 @@ typedef enum
     TASK_SAFE_APPROACH_PLACE,  // 保持落框，按红区 Y 前进或倒车。
     TASK_SAFE_PAUSE,           // 放置后前进结束，停车等待再后退。
     TASK_SAFE_BACKWARD,        // 放置后定时后退。
-    TASK_FORWARD_SECOND,      // 沿物块中心对准后的航向直行，到时开始搜索绿块。
+    TASK_FORWARD_SECOND,      // 沿物块中心对准后的航向直行，到时下发相对左转 90°。
     TASK_WAIT_FOLLOWUP_VIEW,  // 后续测试启动后停车等待正视画面。
-    TASK_FOLLOWUP_SIMULATE_PLACE // 后续测试双检通过后原地停车，模拟投放。
+    TASK_FOLLOWUP_SIMULATE_PLACE, // 后续测试复检通过后原地停车，模拟投放。
+    TASK_START_WAIT_FRAME_DOWN, // 起步落框后停车等待舵机动作，再开始物块中心对准。
+    TASK_START_BACKWARD,      // 沿第二次左转的目标航向倒车，到时开始搜索绿块。
+    TASK_START_TURN_90,       // 第二段直行后执行相对左转 90°，到位后沿目标航向前进。
+    TASK_START_FORWARD_AFTER_TURN // 沿第二次左转的目标航向定时前进，到时切换为倒车。
 } TaskState;
 
 typedef struct {
@@ -57,15 +61,17 @@ typedef enum {
 
 
 #define TASK_FORWARD_TIME 2000U // 起步第一段直行时长，单位 ms。
-#define TASK_FORWARD_SECOND_TIME 4000U // 物块中心对准后第二段直行时长，单位 ms。
-#define SERVO1_FALL 0.0f // 前框落下的舵机目标角，单位度，用于起步和首次抓块。
-#define SERVO1_UP 120.0f // 前框抬起的舵机目标角，单位度，用于初始化、捕捉前、复检失败和放置 Y 到位。
+#define TASK_FORWARD_SECOND_TIME 3000U // 物块中心对准后第二段直行时长，单位 ms。
+#define TASK_START_FORWARD_AFTER_TURN_TIME_MS 1000U // 第二次左转后前进时长，单位 ms。
+#define TASK_START_BACKWARD_TIME_MS 1400U // 起步前进后的倒车时长，单位 ms。
+#define SERVO1_FALL 15.0f // 前框落下的舵机目标角，单位度，用于起步和首次抓块。
+#define SERVO1_UP 135.0f // 前框抬起的舵机目标角，单位度，用于初始化、捕捉前、复检失败和放置 Y 到位。
 
-#define SERVO2_FIND 45.0f // 摄像头正视寻找目标时的俯仰舵机角，单位度，初始化和复检结束时下发。
-#define SERVO2_CHECK 10.0f // 摄像头低头观察前框内物品时的俯仰舵机角，单位度。
+#define SERVO2_FIND 63.0f // 摄像头正视寻找目标时的俯仰舵机角，单位度，初始化和复检结束时下发。
+#define SERVO2_CHECK 63.0f // 摄像头低头观察前框内物品时的俯仰舵机角，单位度。
 
-#define SAFE_SIDE_SERVO_DEG 180.0f // 镜头朝车身右侧时的偏航舵机设定角，单位度。
-#define BASIC_SERVO_3_DEG 95.0f // 镜头朝车身前方时的偏航舵机设定角，单位度。
+#define SAFE_SIDE_SERVO_DEG 136.0f // 镜头朝车身右侧时的偏航舵机设定角，单位度。
+#define BASIC_SERVO_3_DEG 45.0f // 镜头朝车身前方时的偏航舵机设定角，单位度。
 
 #define CHECK_SERVO_DOWN 500U // 下发摄像头低头角度后，到开始收集复检帧前的等待时间，单位 ms。
 #define CHECK_FRAME_TIMEOUT_MS 500U // 低头等待结束后，收集有效复检帧的最长时间，单位 ms。
@@ -73,8 +79,8 @@ typedef enum {
 // 低头复检画面中的前框范围。使用检测中心坐标判断是否在框内，含边界。
 #define CHECK_MIN_X 420 // 复检时前框内检测中心 cx 的下界，单位 px，含边界。
 #define CHECK_MAX_X 888 // 复检时前框内检测中心 cx 的上界，单位 px，含边界。
-#define CHECK_MIN_Y 110 // 复检时前框内检测中心 cy 的下界，单位 px，含边界。
-#define CHECK_MAX_Y 250 // 复检时前框内检测中心 cy 的上界，单位 px，含边界。
+#define CHECK_MIN_Y 430 // 复检时前框内检测中心 cy 的下界，单位 px，含边界。
+#define CHECK_MAX_Y 640 // 复检时前框内检测中心 cy 的上界，单位 px，含边界。
 
 #define FIND_SAFE_Y 240.0f // 正视粗靠近安全区时，红区检测框中心 cy 的目标值，单位 px。
 #define FIND_SAFE_X 622.0f // 正视筛选和对准安全区时，红区检测框中心 cx 的目标值，单位 px。
@@ -82,7 +88,7 @@ typedef enum {
 
 
 #define FIND_SAFE_ERR_MAX_X  50 // 原地对准和粗靠近时，cx 偏离目标 X 的双向容差，单位 px，含边界。
-#define FIND_SAFE_ERR_MIN_Y  37.5 // 粗靠近时，cy 偏离目标 Y 的双向容差，单位 px，含边界。
+#define FIND_SAFE_ERR_MIN_Y  10.0f // 粗靠近时，cy 偏离目标 Y 的双向容差，单位 px，含边界。
 #define SAFE_ALIGN_TARGET_TYPE RESCUE_OBJECT_RED_SAFE_ZONE // 正视找区、右视红区对准和放置 Y 判定使用的类别，红色安全区整体（type=5）。
 
 /* 复检单次调用的返回值，供捕捉流程判断要继续等待还是收尾。 */

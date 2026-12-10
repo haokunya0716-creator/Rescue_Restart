@@ -33,7 +33,11 @@ typedef enum {
     RESCUE_CMD_HEARTBEAT = 0x05,    /* 相机 -> STM32：在线，不代表图像有效 */
     RESCUE_CMD_OBSERVATIONS = 0x10, /* 相机 -> STM32：一幅图像的完整检测列表 */
     RESCUE_CMD_OBSERVATIONS_EXT = 0x11, /* 可选扩展：采集至发送耗时及相机跟踪ID，兼容原0x10 */
-    RESCUE_CMD_VIEW_CONTEXT = 0x20 /* STM32 -> 相机：视角编号及舵机目标角 */
+    RESCUE_CMD_VIEW_CONTEXT = 0x20, /* STM32 -> 相机：视角编号及舵机目标角 */
+    RESCUE_CMD_ROUTE_REQUEST = 0x30,
+    RESCUE_CMD_ROUTE_REPLY = 0x31,
+    RESCUE_CMD_ROUTE_DONE = 0x32,
+    RESCUE_CMD_ROUTE_REVIEW = 0x33
 } RescueCommand;
 
 typedef enum {
@@ -57,6 +61,39 @@ typedef enum {
 
 #define RESCUE_SCENE_IMAGE_VALID  0x01U
 #define RESCUE_SCENE_TRUNCATED    0x02U
+#define RESCUE_ROUTE_MAX_SEGMENTS 8U
+
+typedef enum {
+    RESCUE_ROUTE_OK = 0,
+    RESCUE_ROUTE_NO_POSE = 1,
+    RESCUE_ROUTE_NO_PATH = 2,
+    RESCUE_ROUTE_BAD_ZONE = 3
+} RescueRouteStatus;
+
+typedef enum {
+    RESCUE_REVIEW_ARRIVED = 0,
+    RESCUE_REVIEW_OUTSIDE = 1,
+    RESCUE_REVIEW_NO_POSE = 2,
+    RESCUE_REVIEW_EXPIRED = 3
+} RescueReviewResult;
+
+typedef struct {
+    int16_t turn_deci_deg; /* 0.1 度，右转为正。 */
+    uint16_t distance_mm;
+} RescueRouteSegment;
+
+typedef struct {
+    uint32_t req;
+    uint8_t status;
+    uint8_t count;
+    RescueRouteSegment segments[RESCUE_ROUTE_MAX_SEGMENTS];
+} RescueRouteReply;
+
+typedef struct {
+    uint32_t req;
+    uint8_t result;
+    uint16_t error_mm; /* 65535 表示没有有效误差。 */
+} RescueRouteReview;
 
 /* 列表下标仅在本帧有效；相机ID可选，STM32仍检查类型、位置和尺寸。 */
 typedef struct {
@@ -122,5 +159,7 @@ void Rescue_WriteU32(uint8_t *data, uint32_t value);
 
 /* 逐字段解码，禁止直接把 payload 强转成结构体；失败不改变 out。 */
 uint8_t Rescue_DecodeScene(const RescueFrame *frame, RescueScene *out);
+uint8_t Rescue_DecodeRouteReply(const RescueFrame *frame, RescueRouteReply *out);
+uint8_t Rescue_DecodeRouteReview(const RescueFrame *frame, RescueRouteReview *out);
 
 #endif

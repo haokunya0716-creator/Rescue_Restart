@@ -22,6 +22,8 @@ volatile uint8_t IMU_bufferIdx = 0;
 static float roll_offset = 0.0f;
 static float pinch_offset = 0.0f;
 static float yaw_offset = 0.0f;
+static volatile uint32_t last_angle_ms;
+static volatile uint8_t angle_seen;
 
 /* 角度零点校准（设备保持静止时调用） */
 void IMU_CalibrateOffset(void)
@@ -54,6 +56,8 @@ static void IMU_SaveBuffer(const uint8_t *buf)
     rollAngle = (float)rawRoll / 32768.0f * 180.0f;
     pinchAngle = (float)rawPinch / 32768.0f * 180.0f;
     yawAngle = (float)rawYaw / 32768.0f * 180.0f;
+    last_angle_ms = HAL_GetTick();
+    angle_seen = 1U;
 }
 
 /* 内部：解析角速度帧的 Z 轴原始值（小端在前） */
@@ -170,4 +174,31 @@ void IMU_GetAnglesCalibrated(float *out_roll, float *out_pinch, float *out_yaw)
     }
 
     __enable_irq();
+}
+
+/**
+ * @brief 读取最近一帧有效 0x53 角度数据的校准航向。
+ * @param yaw 航向输出，单位度，范围 -180 至 180。
+ * @param max_age_ms 接收年龄上限，单位 ms，年龄达到上限时失效。
+ * @return 1 表示角度有效，0 表示未收到或已过期且输出不变。
+ */
+uint8_t IMU_GetFreshYaw(float *yaw, uint32_t max_age_ms)
+{
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const uint8_t seen = angle_seen;
+    const uint32_t received_ms = last_angle_ms;
+    float calibrated = yawAngle - yaw_offset;
+    __set_PRIMASK(primask);
+
+    if (seen == 0U || (uint32_t)(HAL_GetTick() - received_ms) >= max_age_ms) {
+        return 0U;
+    }
+    if (calibrated > 180.0f) {
+        calibrated -= 360.0f;
+    } else if (calibrated < -180.0f) {
+        calibrated += 360.0f;
+    }
+    *yaw = calibrated;
+    return 1U;
 }

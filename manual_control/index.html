@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>救援小车 · 手动调试</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <main class="console">
+    <header class="topbar">
+      <div>
+        <p class="transport">DAPLink <span>·</span> USART1</p>
+        <h1>救援小车手动调试</h1>
+      </div>
+      <div class="connection">
+        <p id="connection-status" class="connection-status" role="status" data-state="idle">未连接</p>
+        <div class="serial-controls">
+          <select id="serial-port" aria-label="串口" disabled>
+            <option value="">选择串口</option>
+          </select>
+          <button id="refresh-ports" class="refresh-ports" type="button">刷新</button>
+          <button id="connect" class="connect" type="button" disabled>连接串口</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="panel drive" aria-labelledby="drive-title">
+        <div class="section-heading">
+          <h2 id="drive-title">键盘驾驶</h2>
+          <p id="drive-state" class="drive-state">停车</p>
+        </div>
+        <div class="keys" aria-label="W 前进，A 左转，S 后退，D 右转">
+          <div class="key key-w" data-key="1"><kbd>W</kbd><span>前进</span></div>
+          <div class="key key-a" data-key="4"><kbd>A</kbd><span>原地左转</span></div>
+          <div class="key key-s" data-key="2"><kbd>S</kbd><span>后退</span></div>
+          <div class="key key-d" data-key="8"><kbd>D</kbd><span>原地右转</span></div>
+        </div>
+        <p class="hint">按住移动，松开停车。前后键和转向键可以组合。</p>
+      </section>
+
+      <section class="panel speed" aria-labelledby="speed-title">
+        <h2 id="speed-title">轮速设置</h2>
+        <div class="speed-setting">
+          <div class="section-heading">
+            <label for="drive-speed">直行轮速</label>
+            <output for="drive-speed" class="speed-value"><span id="drive-speed-value">14.1</span> <span class="unit">cm/s</span></output>
+          </div>
+          <input id="drive-speed" type="range" min="0" max="253" step="1" value="50" aria-valuetext="14.1 cm/s">
+          <div class="range-limits" aria-hidden="true"><span>0</span><span>80 cm/s</span></div>
+        </div>
+        <div class="speed-setting">
+          <div class="section-heading">
+            <label for="turn-speed">原地转向轮速</label>
+            <output for="turn-speed" class="speed-value"><span id="turn-speed-value">14.1</span> <span class="unit">cm/s</span></output>
+          </div>
+          <input id="turn-speed" type="range" min="0" max="253" step="1" value="50" aria-valuetext="14.1 cm/s">
+          <div class="range-limits" aria-hidden="true"><span>0</span><span>80 cm/s</span></div>
+        </div>
+        <div class="speed-setting">
+          <div class="section-heading">
+            <label for="forward-turn-speed">前进转弯轮速</label>
+            <output for="forward-turn-speed" class="speed-value"><span id="forward-turn-speed-value">14.1</span> <span class="unit">cm/s</span></output>
+          </div>
+          <input id="forward-turn-speed" type="range" min="0" max="253" step="1" value="50" aria-valuetext="14.1 cm/s">
+          <div class="range-limits" aria-hidden="true"><span>0</span><span>80 cm/s</span></div>
+        </div>
+        <div class="speed-setting">
+          <div class="section-heading">
+            <label for="reverse-turn-speed">倒车转弯轮速</label>
+            <output for="reverse-turn-speed" class="speed-value"><span id="reverse-turn-speed-value">14.1</span> <span class="unit">cm/s</span></output>
+          </div>
+          <input id="reverse-turn-speed" type="range" min="0" max="253" step="1" value="50" aria-valuetext="14.1 cm/s">
+          <div class="range-limits" aria-hidden="true"><span>0</span><span>80 cm/s</span></div>
+        </div>
+      </section>
+
+      <section class="panel servos" aria-labelledby="servo-title">
+        <h2 id="servo-title">舵机</h2>
+        <div class="servo-grid">
+          <div class="servo">
+            <div class="section-heading"><h3>前框</h3><p class="servo-angle" id="frame-angle">—</p></div>
+            <div class="servo-actions" role="group" aria-label="前框">
+              <button type="button" data-servo="frame" data-command="1" data-angle="120" aria-keyshortcuts="1" aria-pressed="false" disabled><kbd aria-hidden="true">1</kbd> 抬起 <span>120°</span></button>
+              <button type="button" data-servo="frame" data-command="2" data-angle="20" aria-keyshortcuts="2" aria-pressed="false" disabled><kbd aria-hidden="true">2</kbd> 落下 <span>20°</span></button>
+            </div>
+          </div>
+          <div class="servo">
+            <div class="section-heading"><h3>摄像头俯仰</h3><p class="servo-angle" id="pitch-angle">—</p></div>
+            <div class="servo-actions" role="group" aria-label="摄像头俯仰">
+              <button type="button" data-servo="pitch" data-command="1" data-angle="48" aria-keyshortcuts="3" aria-pressed="false" disabled><kbd aria-hidden="true">3</kbd> 抬起 <span>48°</span></button>
+              <button type="button" data-servo="pitch" data-command="2" data-angle="20" aria-keyshortcuts="4" aria-pressed="false" disabled><kbd aria-hidden="true">4</kbd> 低头 <span>20°</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

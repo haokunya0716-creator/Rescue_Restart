@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>当前工程 · 救援小车仿真</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true">R</span><div><h1>当前工程 · 救援小车仿真</h1><p>本工程任务状态机 · 理想二维场地</p></div></div>
+    <div id="connection" class="connection">连接本机…</div>
+  </header>
+  <main>
+    <p id="error" class="error" role="alert" hidden></p>
+    <section id="editor" class="layout">
+      <div class="panel map-panel">
+        <div class="panel-head"><div><h2>场地编辑</h2><p>图 6 · 300 × 300 cm</p></div></div>
+        <div class="tool-row" role="group" aria-label="物块布置">
+          <button id="preset">按题目布置</button>
+          <button id="free-placement" aria-controls="tools" aria-expanded="false">自由放置</button>
+        </div>
+        <div class="tool-row" id="tools" role="group" aria-label="地图工具" hidden></div>
+        <div class="map-frame"><canvas id="map" tabindex="0" aria-label="可编辑的比赛地图" aria-describedby="map-help"></canvas></div>
+        <p class="map-help" id="map-help">选择「按题目布置」或「自由放置」添加物块。</p>
+      </div>
+      <aside class="settings">
+        <section class="panel">
+          <h2>发车设置</h2>
+          <div class="inputs"><label>场地队伍标记<select id="team"><option value="red">红方</option><option value="blue">蓝方</option></select></label>
+          <label>出发区<select id="start"><option value="0">1 区</option><option value="1">2 区</option><option value="2">3 区</option><option value="3">4 区</option></select></label>
+          <label>起步朝向 °<input id="heading" type="number" min="-360" max="360" step="1" aria-describedby="heading-help"></label></div>
+          <p id="heading-help">0° 向右，90° 向下。运行时自动模拟一次 KEY2 单击，再由源码执行转向与前进；当前任务不按队伍分支。</p>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>物块 <span class="counter" id="count">0</span></h2><button id="clear" class="text-button">清空</button></div>
+          <div id="counts" class="counts"></div>
+          <div id="selection" hidden>
+            <div class="panel-head selected"><strong id="selected-name"></strong><button id="delete" class="text-button danger" aria-keyshortcuts="Delete">删除物块</button></div>
+            <div class="inputs"><label>X cm<input id="item-x" type="number" min="0" max="300" step="0.1"></label><label>Y cm<input id="item-y" type="number" min="0" max="300" step="0.1"></label>
+            <label>角度 °<input id="item-angle" type="number" min="-360" max="360" step="1"></label></div>
+          </div>
+          <p id="empty-selection" class="secondary">点击物块可精确修改坐标。</p>
+        </section>
+        <section class="panel">
+          <h2>本次仿真工程</h2>
+          <p>固定读取以下目录。修改代码后，重新点击「编译并运行」。</p>
+          <p id="source-path" class="source-path"></p>
+          <p>搜索及后续动作以当前源码实现为准。未实现的函数需要在工程中补齐，编译错误会直接显示在页面。</p>
+        </section>
+        <details class="panel calibration"><summary>理想模型参数</summary>
+          <div class="inputs"><label>轮距 cm<input id="wheelbase" type="number" min="8" max="40" step="0.1"></label>
+          <label>前框宽 cm<input id="cageWidth" type="number" min="2" max="40" step="0.1"></label>
+          <label>前框近边 cm<input id="cageNear" type="number" min="5" max="40" step="0.1"></label>
+          <label>前框远边 cm<input id="cageFar" type="number" min="5" max="45" step="0.1"></label></div>
+        </details>
+        <button id="run" class="primary run">编译并运行</button>
+      </aside>
+    </section>
+    <section id="live" hidden>
+      <div class="panel playback">
+        <div><h2>当前工程运行</h2><p id="clock" class="numeric">仿真时间 0.00 s</p></div>
+        <div class="tool-row">
+          <label class="inline">速度 <select id="rate"><option value="1">1×</option><option value="4">4×</option><option value="12">12×</option></select></label>
+          <button id="toggle" class="primary">暂停</button><button id="step">单步 40 ms</button><button id="export">导出日志</button><button id="reset">返回地图</button>
+        </div>
+      </div>
+      <div id="results" class="results"></div>
+    </section>
+  </main>
+</body>
+</html>

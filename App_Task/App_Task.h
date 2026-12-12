@@ -26,7 +26,7 @@ typedef enum
     TASK_MESS_UP_ALL,          // 首次复检失败后的抬框、后退、落框及可选打乱。
     TASK_SAFE_WAIT_FRAME_UP,   // 放置 Y 到位后已下发抬框，停车等待舵机动作。
     TASK_RESTORE_FRONT_VIEW,   // 首次复检通过后停车等待镜头回正。
-    TASK_SAFE_FORWARD,         // 抬框等待结束后双轮等速推送 650 ms。
+    TASK_SAFE_FORWARD,         // 抬框等待结束后沿安全区航向推送 700 ms。
     TASK_SAFE_TURN_OPPOSITE,   // 横向对准后保持落框，转到初始航向的对面。
     TASK_SAFE_WAIT_PLACE_VIEW, // 转向后停车，等镜头回正稳定后进入放置对准。
     TASK_SAFE_APPROACH_PLACE,  // 保持落框，按红区 Y 前进或倒车。
@@ -44,9 +44,9 @@ typedef enum
     TASK_SAFE_RECHECK,           // 搜索安全区前保持落框复检。
     TASK_SAFE_RECHECK_WAIT_FRONT, // 复检通过后等待镜头回正。
     TASK_SAFE_RECHECK_RECOVER,   // 转向后复检失败，执行原恢复动作。
-    TASK_SAFE_BACKOFF,          // 放置后先以 30 cm/s 后退 1000 ms。
+    TASK_SAFE_BACKOFF,          // 放置后先以 30 cm/s 后退 1050 ms。
     TASK_SAFE_CHECK_REPUSH,     // 停车等 100 ms，再按整张正视画面的区外物块判断重推。
-    TASK_SAFE_REPUSH,           // 双轮等速重推一次，1100 ms 后直接进入最终后退。
+    TASK_SAFE_REPUSH,           // 沿安全区航向重推一次，1400 ms 后直接进入最终后退。
 } TaskState;
 
 /* App_Find() 根据搜索模式调用对应的找块流程。 */

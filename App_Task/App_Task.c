@@ -38,12 +38,12 @@
 #define SAFE_PLACE_Y_TOL_PX 30.0f // 放置前 cy 偏离目标 Y 的双向容差，单位 px，含边界。
 #define SAFE_FRAME_SETTLE_MS 300U // 放置位置对准并抬框后，停车等待前框动作的时间，单位 ms。
 #define SAFE_FORWARD_TIME_MS 700U // 抬框等待结束后，放置前行的持续时间，单位 ms。
-#define SAFE_FORWARD_SPEED 30.0f // 放置前按 Y 调距的速度幅值及抬框后首推的双轮目标速度，单位 cm/s。
+#define SAFE_FORWARD_SPEED 30.0f // 放置前按 Y 调距的速度幅值及抬框后首推的基础速度，单位 cm/s。
 #define SAFE_PAUSE_TIME_MS 300U // 放置后前进结束到开始后退之间的停车时间，单位 ms。
 #define SAFE_BACKOFF_SPEED 30.0f // 放置后第一段后退的两轮速度绝对值，单位 cm/s。
 #define SAFE_BACKOFF_TIME_MS 1050U // 放置后第一段后退时长，单位 ms。
 #define SAFE_REPUSH_WAIT_MS 100U // 第一段后退停车后，开始识别前的等待时间，单位 ms。
-#define SAFE_REPUSH_SPEED 30.0f // 重推时的双轮目标速度，单位 cm/s。
+#define SAFE_REPUSH_SPEED 30.0f // 重推时保持安全区航向的基础速度，单位 cm/s。
 #define SAFE_REPUSH_TIME_MS 1400U // 每趟唯一一次重推的前进时长，单位 ms。
 #define SAFE_BACKWARD_TIME_MS 1300U // 重推完成后的最终后退时长，单位 ms。
 #define SAFE_NO_REPUSH_BACKWARD_TIME_MS 0U // 不重推时的最终后退时长，单位 ms。
@@ -869,10 +869,10 @@ void App_Task_Pro(void) {
         }
         case TASK_SAFE_WAIT_FRAME_UP:
             if (HAL_GetTick() - place_phase_start_ms >= SAFE_FRAME_SETTLE_MS) {
+                Set_Angle_Target(start_yaw_deg + 180.0f);
                 place_phase_start_ms = HAL_GetTick();
                 task_state = TASK_SAFE_FORWARD;
-                App_Speed_Set(SAFE_FORWARD_SPEED, SAFE_FORWARD_SPEED);
-                App_Speed_Pro();
+                App_Heading_Pro(SAFE_FORWARD_SPEED);
             }
             break;
         case TASK_SAFE_FORWARD:
@@ -881,8 +881,7 @@ void App_Task_Pro(void) {
                 place_phase_start_ms = HAL_GetTick();
                 task_state = TASK_SAFE_PAUSE;
             } else {
-                App_Speed_Set(SAFE_FORWARD_SPEED, SAFE_FORWARD_SPEED);
-                App_Speed_Pro();
+                App_Heading_Pro(SAFE_FORWARD_SPEED);
             }
             break;
         case TASK_SAFE_PAUSE:
@@ -918,10 +917,10 @@ void App_Task_Pro(void) {
             }
 
             if (App_Place_Should_Repush(&scene, capture_destination) != 0U) {
+                Set_Angle_Target(start_yaw_deg + 180.0f);
                 task_state = TASK_SAFE_REPUSH;
                 place_phase_start_ms = HAL_GetTick();
-                App_Speed_Set(SAFE_REPUSH_SPEED, SAFE_REPUSH_SPEED);
-                App_Speed_Pro();
+                App_Heading_Pro(SAFE_REPUSH_SPEED);
             } else if (SAFE_NO_REPUSH_BACKWARD_TIME_MS == 0U) {
                 App_Task_Start_Followup(&capture_destination);
             } else {
@@ -941,8 +940,7 @@ void App_Task_Pro(void) {
                 task_state = TASK_SAFE_BACKWARD;
                 App_Speed_Pro();
             } else {
-                App_Speed_Set(SAFE_REPUSH_SPEED, SAFE_REPUSH_SPEED);
-                App_Speed_Pro();
+                App_Heading_Pro(SAFE_REPUSH_SPEED);
             }
             break;
         case TASK_SAFE_BACKWARD:

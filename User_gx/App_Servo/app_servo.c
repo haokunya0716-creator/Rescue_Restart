@@ -45,7 +45,7 @@ void App_Servo_Init(void) {
 }
 
 //
-// @简介：设置舵机角度，并保存本次有效的设定值，供 OLED 和运行逻辑读取。
+// @简介：设置舵机角度，并保存本次有效的设定值，供 运行逻辑读取。
 // @说明：先限幅再计算脉宽，保证保存的角度与 PWM 使用的角度一致。
 //
 void App_Servo_SetAngle(Servo_t *servo, float angle) {

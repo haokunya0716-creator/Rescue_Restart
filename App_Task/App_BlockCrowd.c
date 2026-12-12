@@ -4,6 +4,8 @@
 #include <stddef.h>
 
 #include "App_Task.h"
+#include "App_BlockTrack.h"
+#include "App_OrangeCrowd.h"
 #include "JY901S.h"
 #include "app_motor.h"
 #include "app_servo.h"
@@ -28,24 +30,21 @@ volatile uint16_t block_crowd_y_err_px = 23U;
 volatile float impact_turn_angle_deg = IMPACT_TURN_DEFAULT_ANGLE_DEG; // Ozone 可调的单侧摆幅，单位度。
 
 // 1280×720 正视画面实测点，按目标中心 Y 升序排列。
-static const struct {
-    uint16_t cy;
-    AppBlockCrowdCenterThresholds thresholds;
-} block_crowd_center_samples[] = {
-    {BLOCK_CROWD_MIN_CY_PX, {50U, 11U}},
-    {238U, {71U, 21U}},
-    {275U, {86U, 35U}},
-    {314U, {97U, 47U}},
-    {353U, {107U, 64U}},
-    {380U, {116U, 78U}},
-    {409U, {124U, 91U}},
-    {440U, {135U, 107U}},
-    {450U, {138U, 114U}},
-    {480U, {147U, 128U}},
-    {510U, {157U, 140U}},
-    {536U, {162U, 156U}},
-    {580U, {180U, 175U}},
-    {BLOCK_CROWD_MAX_CY_PX, {180U, 203U}},
+static const AppBlockCrowdCenterSample block_crowd_center_samples[] = {
+    {BLOCK_CROWD_MIN_CY_PX, {50U, 31U}},
+    {238U, {71U, 41U}},
+    {275U, {86U, 55U}},
+    {314U, {97U, 67U}},
+    {353U, {107U, 84U}},
+    {380U, {116U, 98U}},
+    {409U, {124U, 111U}},
+    {440U, {135U, 127U}},
+    {450U, {138U, 134U}},
+    {480U, {147U, 148U}},
+    {510U, {157U, 160U}},
+    {536U, {162U, 176U}},
+    {580U, {180U, 195U}},
+    {BLOCK_CROWD_MAX_CY_PX, {180U, 223U}},
 };
 
 static enum {
@@ -72,6 +71,24 @@ static enum {
 static uint32_t recheck_react_start_ms;
 static uint8_t recheck_react_multi_item;
 
+typedef struct {
+    uint32_t received_ms;
+    uint16_t cx;
+    uint16_t cy;
+    uint8_t type; // 0 表示空记录。
+} SafeBlockTrack;
+
+static struct {
+    SafeBlockTrack tracks[RESCUE_MAX_OBJECTS];
+    uint32_t excluded_objects;
+    uint32_t capture_ms;
+    uint16_t frame_id;
+    uint16_t view_id;
+    uint16_t width;
+    uint16_t height;
+    uint8_t has_frame;
+} safe_block_history;
+
 /**
  * @brief 对相邻两个实测阈值线性插值，四舍五入至整数像素。
  * @param lower 较小 cy 对应的阈值，单位 px。
@@ -86,28 +103,53 @@ static uint16_t App_BlockCrowd_Interpolate(uint16_t lower, uint16_t upper, uint1
 }
 
 /**
- * @brief 按锁定目标的实际中心 Y 查找或插值中心差阈值。
+ * @brief 在指定标定表中按目标实际中心 Y 查找或插值中心差上限。
+ * @param samples 按 cy 升序排列的标定表，覆盖 190～610 px 两个端点。
  * @param target_cy 目标中心 Y，单位 px，标定范围为 190～610，含边界。
  * @param thresholds 非空输出指针，保存中心 X、Y 差上限，单位 px。
  * @return 查表成功返回 1。超出范围返回 0，输出保持原值。
  */
-uint8_t App_BlockCrowd_Get_Center_Thresholds(uint16_t target_cy, AppBlockCrowdCenterThresholds *thresholds) {
+static uint8_t App_BlockCrowd_Lookup_Center_Thresholds(const AppBlockCrowdCenterSample *samples, uint16_t target_cy,
+                                                      AppBlockCrowdCenterThresholds *thresholds) {
     if (target_cy < BLOCK_CROWD_MIN_CY_PX || target_cy > BLOCK_CROWD_MAX_CY_PX) {
         return 0U;
     }
 
     size_t upper = 1U;
-    while (target_cy > block_crowd_center_samples[upper].cy) {
+    while (target_cy > samples[upper].cy) {
         ++upper;
     }
     const size_t lower = upper - 1U;
-    const uint16_t offset = target_cy - block_crowd_center_samples[lower].cy;
-    const uint16_t span = block_crowd_center_samples[upper].cy - block_crowd_center_samples[lower].cy;
-    const AppBlockCrowdCenterThresholds low = block_crowd_center_samples[lower].thresholds;
-    const AppBlockCrowdCenterThresholds high = block_crowd_center_samples[upper].thresholds;
+    const uint16_t offset = target_cy - samples[lower].cy;
+    const uint16_t span = samples[upper].cy - samples[lower].cy;
+    const AppBlockCrowdCenterThresholds low = samples[lower].thresholds;
+    const AppBlockCrowdCenterThresholds high = samples[upper].thresholds;
     thresholds->x_max_px = App_BlockCrowd_Interpolate(low.x_max_px, high.x_max_px, offset, span);
     thresholds->y_max_px = App_BlockCrowd_Interpolate(low.y_max_px, high.y_max_px, offset, span);
     return 1U;
+}
+
+/**
+ * @brief 按中心 Y 查询通用标定表，用于挡路检查及其他不区分目标类别的调用。
+ * @param target_cy 中心 Y，单位 px，标定范围为 190～610，含边界。
+ * @param thresholds 非空输出指针，保存中心 X、Y 差上限，单位 px。
+ * @return 查表成功返回 1。超出范围返回 0，输出保持原值。
+ */
+uint8_t App_BlockCrowd_Get_Center_Thresholds(uint16_t target_cy, AppBlockCrowdCenterThresholds *thresholds) {
+    return App_BlockCrowd_Lookup_Center_Thresholds(block_crowd_center_samples, target_cy, thresholds);
+}
+
+/**
+ * @brief 按目标类别和中心 Y 查询拥挤标定表，橙块目标使用专用表。
+ * @param target 非空目标指针。中心 Y 单位 px，标定范围为 190～610，含边界。
+ * @param thresholds 非空输出指针，保存中心 X、Y 差上限，单位 px。
+ * @return 查表成功返回 1。超出范围返回 0，输出保持原值。
+ */
+uint8_t App_BlockCrowd_Get_Target_Center_Thresholds(const RescueObject *target,
+                                                   AppBlockCrowdCenterThresholds *thresholds) {
+    const AppBlockCrowdCenterSample *samples = target->type == RESCUE_OBJECT_CASUALTY
+        ? app_orange_crowd_center_samples : block_crowd_center_samples;
+    return App_BlockCrowd_Lookup_Center_Thresholds(samples, target->cy, thresholds);
 }
 
 /**
@@ -126,7 +168,7 @@ uint8_t App_BlockCrowd_Is_Center_Pair_Crowded(const RescueObject *target, const 
 }
 
 /**
- * @brief 查表并用中心 X、Y 差检查首趟目标是否有拥挤邻块。
+ * @brief 按目标类别查表并检查是否有拥挤邻块。
  * @param scene 当前有效完整正视帧，坐标单位为 px。
  * @param target 同一帧中的区外目标，中心 Y 用于查表。
  * @return 表外返回 APP_BLOCK_CROWD_UNCALIBRATED，有拥挤邻块返回 APP_BLOCK_CROWD_PRESENT，
@@ -134,7 +176,7 @@ uint8_t App_BlockCrowd_Is_Center_Pair_Crowded(const RescueObject *target, const 
  */
 AppBlockCrowdResult App_BlockCrowd_Check_Center_Neighbors(const RescueScene *scene, const RescueObject *target) {
     AppBlockCrowdCenterThresholds thresholds;
-    if (App_BlockCrowd_Get_Center_Thresholds(target->cy, &thresholds) == 0U) {
+    if (App_BlockCrowd_Get_Target_Center_Thresholds(target, &thresholds) == 0U) {
         return APP_BLOCK_CROWD_UNCALIBRATED;
     }
 
@@ -213,6 +255,131 @@ uint8_t App_BlockCrowd_Is_In_Safe_Zone(const RescueScene *scene, const RescueObj
         }
     }
     return 0U;
+}
+
+/**
+ * @brief 清空正视画面的区内物块记录和帧标识，供上电或坐标系变化时调用。
+ */
+void App_BlockCrowd_Safe_Tracks_Init(void) {
+    for (uint8_t i = 0U; i < RESCUE_MAX_OBJECTS; ++i) {
+        safe_block_history.tracks[i].type = 0U;
+    }
+    safe_block_history.has_frame = 0U;
+}
+
+/**
+ * @brief 从还未关联的检测中找与区内记录最近的同类物块。
+ * @param track 区内物块的上一次成功匹配位置，单位 px。
+ * @param scene 当前完整正视帧。
+ * @param excluded 已关联条目的位图，最低位对应首项。
+ * @return 匹配条目的下标，无匹配返回 RESCUE_MAX_OBJECTS。同距离取帧内靠前者。
+ */
+static uint8_t App_BlockCrowd_Match_Safe_Track(const SafeBlockTrack *track, const RescueScene *scene,
+                                               uint32_t excluded) {
+    const RescueObject *match = App_BlockTrack_Match_Center(scene, track->type, track->cx, track->cy, excluded, 0U);
+    return match != NULL ? (uint8_t)(match - scene->objects) : RESCUE_MAX_OBJECTS;
+}
+
+/**
+ * @brief 找到空闲或本帧未匹配且最久未见的区内记录，供新增区内物块使用。
+ * @param matched_tracks 本帧已关联或新增的区内记录位图，最低位对应首项。
+ * @param received_ms 当前帧的 STM32 接收时刻，单位 ms。
+ * @return 可写记录的下标，全部已占用时返回 RESCUE_MAX_OBJECTS。
+ */
+static uint8_t App_BlockCrowd_Find_Safe_Slot(uint32_t matched_tracks, uint32_t received_ms) {
+    uint8_t oldest = RESCUE_MAX_OBJECTS;
+    uint32_t oldest_age = 0U;
+    for (uint8_t i = 0U; i < RESCUE_MAX_OBJECTS; ++i) {
+        const SafeBlockTrack *track = &safe_block_history.tracks[i];
+        if (track->type == 0U) {
+            return i;
+        }
+        const uint32_t age = received_ms - track->received_ms;
+        if ((matched_tracks & (1UL << i)) == 0U && (oldest == RESCUE_MAX_OBJECTS || age > oldest_age)) {
+            oldest = i;
+            oldest_age = age;
+        }
+    }
+    return oldest;
+}
+
+/**
+ * @brief 更新区内物块的坐标和标记，为当前完整正视帧生成排除位图。
+ * @param scene 当前可用且与上一张不同的完整正视帧，坐标单位 px，收帧时间单位 ms。
+ * @return 需要从选块、跟踪及挡路判断排除的条目位图。
+ */
+static uint32_t App_BlockCrowd_Update_Safe_Tracks(const RescueScene *scene) {
+    uint32_t excluded = 0U;
+    uint32_t matched_tracks = 0U;
+    for (uint8_t i = 0U; i < RESCUE_MAX_OBJECTS; ++i) {
+        SafeBlockTrack *track = &safe_block_history.tracks[i];
+        if (track->type == 0U) {
+            continue;
+        }
+        if (scene->received_ms - track->received_ms >= BLOCK_TRACK_HOLD_MS) {
+            track->type = 0U;
+            continue;
+        }
+
+        const uint8_t match = App_BlockCrowd_Match_Safe_Track(track, scene, excluded);
+        if (match < scene->object_count) {
+            track->cx = scene->objects[match].cx;
+            track->cy = scene->objects[match].cy;
+            track->received_ms = scene->received_ms;
+            excluded |= 1UL << match;
+            matched_tracks |= 1UL << i;
+        }
+    }
+
+    for (uint8_t i = 0U; i < scene->object_count; ++i) {
+        const RescueObject *block = &scene->objects[i];
+        if ((excluded & (1UL << i)) != 0U || block->type < RESCUE_OBJECT_SUPPLY ||
+            block->type > RESCUE_OBJECT_DANGER || App_BlockCrowd_Is_In_Safe_Zone(scene, block) == 0U) {
+            continue;
+        }
+        excluded |= 1UL << i;
+        const uint8_t slot = App_BlockCrowd_Find_Safe_Slot(matched_tracks, scene->received_ms);
+        if (slot < RESCUE_MAX_OBJECTS) {
+            safe_block_history.tracks[slot] = (SafeBlockTrack){
+                .received_ms = scene->received_ms, .cx = block->cx, .cy = block->cy, .type = block->type,
+            };
+            matched_tracks |= 1UL << slot;
+        }
+    }
+    return excluded;
+}
+
+/**
+ * @brief 从用于选块的场景副本移除已判为区内的物块，保留其余条目的顺序。
+ * @param scene 调用方读取的有效正视帧副本，坐标单位 px。截断帧保留原检测条目。
+ * @note 同帧重复读取时复用位图，低头复检应直接读取原始场景。
+ */
+void App_BlockCrowd_Filter_Safe_Blocks(RescueScene *scene) {
+    if ((scene->flags & RESCUE_SCENE_TRUNCATED) != 0U) {
+        return;
+    }
+    if (scene->view_id != safe_block_history.view_id || scene->image_width != safe_block_history.width ||
+        scene->image_height != safe_block_history.height) {
+        App_BlockCrowd_Safe_Tracks_Init();
+        safe_block_history.view_id = scene->view_id;
+        safe_block_history.width = scene->image_width;
+        safe_block_history.height = scene->image_height;
+    }
+    if (safe_block_history.has_frame == 0U || scene->frame_id != safe_block_history.frame_id ||
+        scene->capture_ms != safe_block_history.capture_ms) {
+        safe_block_history.excluded_objects = App_BlockCrowd_Update_Safe_Tracks(scene);
+        safe_block_history.frame_id = scene->frame_id;
+        safe_block_history.capture_ms = scene->capture_ms;
+        safe_block_history.has_frame = 1U;
+    }
+
+    uint8_t count = 0U;
+    for (uint8_t i = 0U; i < scene->object_count; ++i) {
+        if ((safe_block_history.excluded_objects & (1UL << i)) == 0U) {
+            scene->objects[count++] = scene->objects[i];
+        }
+    }
+    scene->object_count = count;
 }
 
 /**

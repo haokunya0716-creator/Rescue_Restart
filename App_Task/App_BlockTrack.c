@@ -1,11 +1,9 @@
 #include "App_BlockTrack.h"
 
-#include <math.h>
 #include <stddef.h>
 
 #include "App_BlockCrowd.h"
-
-#define BLOCK_TRACK_DISTANCE_TIE_PX 5.0f // 最近两候选与上次目标的中心距离差不超过该值时判为歧义。
+#include "main.h"
 
 /**
  * @brief 清空单个物块的跟踪实例，在开始一轮搜索前调用。
@@ -33,124 +31,110 @@ static void App_BlockTrack_Save_Match(AppBlockTrack *track, const RescueScene *s
 }
 
 /**
- * @brief 锁定由调用方初选的区外物块，在首次对准前调用。
- * @param track 待锁定的跟踪实例。
- * @param scene 选中目标所在的完整有效帧。
- * @param target 指向该场景内的选中条目。
- * @param match_x_px 无跟踪 ID 时的横向匹配容差，非负，单位 px，含边界。
- * @param match_y_px 无跟踪 ID 时的纵向匹配容差，非负，单位 px，含边界。
+ * @brief 锁定初选的检测框，后续按同类最近中心关联。
+ * @param track 待锁定实例。
+ * @param scene 包含目标的有效场景。
+ * @param target 指向场景内目标，中心坐标单位 px。
  */
-void App_BlockTrack_Lock(AppBlockTrack *track, const RescueScene *scene, const RescueObject *target,
-                         float match_x_px, float match_y_px) {
-    track->match_x_px = match_x_px;
-    track->match_y_px = match_y_px;
+void App_BlockTrack_Lock(AppBlockTrack *track, const RescueScene *scene, const RescueObject *target) {
     track->locked = 1U;
-    track->match_mode = BLOCK_TRACK_MATCH_ID_OR_POSITION;
+    track->outside_only = 0U;
     App_BlockTrack_Save_Match(track, scene, target);
 }
 
 /**
- * @brief 在后续批次首次对准前锁定目标，后续按同类物块中心位置关联。
- * @param track 待锁定的跟踪实例。
- * @param scene 初选目标所在的完整有效帧。
- * @param target 指向该帧中选中的区外物块。
- * @param match_x_px 单帧目标中心横向位移上限，单位 px，非负且含边界。
- * @param match_y_px 单帧目标中心纵向位移上限，单位 px，非负且含边界。
- */
-void App_BlockTrack_Lock_Nearest(AppBlockTrack *track, const RescueScene *scene, const RescueObject *target,
-                                float match_x_px, float match_y_px) {
-    App_BlockTrack_Lock(track, scene, target, match_x_px, match_y_px);
-    track->match_mode = BLOCK_TRACK_MATCH_NEAREST_UNAMBIGUOUS;
-}
-
-/**
- * @brief 在首次对准前锁定目标，后续按容差内同类区外物块的最近中心关联。
- * @param track 待锁定的跟踪实例。
- * @param scene 初选目标所在的完整有效帧。
- * @param target 指向该帧中选中的区外物块。
- * @param match_x_px 相对上次成功关联中心的横向容差，单位 px，含边界。
- * @param match_y_px 相对上次成功关联中心的纵向容差，单位 px，含边界。
+ * @brief 锁定区外物块，后续匹配也排除区内及贴边物块。
+ * @param track 待锁定实例。
+ * @param scene 包含目标的有效场景。
+ * @param target 指向场景内的区外目标，中心坐标单位 px。
  */
 void App_BlockTrack_Lock_Nearest_Outside_Safe_Zone(AppBlockTrack *track, const RescueScene *scene,
-                                                  const RescueObject *target, float match_x_px, float match_y_px) {
-    App_BlockTrack_Lock(track, scene, target, match_x_px, match_y_px);
-    track->match_mode = BLOCK_TRACK_MATCH_NEAREST_OUTSIDE_SAFE_ZONE;
+                                                  const RescueObject *target) {
+    App_BlockTrack_Lock(track, scene, target);
+    track->outside_only = 1U;
 }
 
 /**
- * @brief 在新帧中按跟踪策略查找容差内中心最近的同类目标。
- * @param track 含上次成功关联检测框和匹配容差的已锁定实例，坐标单位为 px。
- * @param scene 当前完整有效的新帧。
- * @param excluded_objects 要跳过的帧内条目位图，最低位对应首个条目。
- * @return 返回符合策略的最近条目，区外匹配等距时取帧内靠前者，无匹配时返回 NULL。
+ * @brief 使用全工程统一的同类别最近中心匹配，两个容差端点都包含。
+ * @param scene 当前有效场景。
+ * @param type 上次匹配的检测类别。
+ * @param cx 上次匹配的中心 X，单位 px。
+ * @param cy 上次匹配的中心 Y，单位 px。
+ * @param excluded_objects 当前帧排除位图，第 0 位对应首个条目。
+ * @param outside_only 非零时排除区内及贴边物块。
+ * @return 窗口内最近的同类条目，等距取帧内靠前者，无匹配返回 NULL。
  */
-static const RescueObject *App_BlockTrack_Match_Nearest(const AppBlockTrack *track, const RescueScene *scene,
-                                                        uint32_t excluded_objects) {
-    const uint8_t outside_only = track->match_mode == BLOCK_TRACK_MATCH_NEAREST_OUTSIDE_SAFE_ZONE;
+const RescueObject *App_BlockTrack_Match_Center(const RescueScene *scene, uint8_t type, uint16_t cx, uint16_t cy,
+                                                uint32_t excluded_objects, uint8_t outside_only) {
     const RescueObject *matched = NULL;
-    float nearest_sq = INFINITY;
-    float second_nearest_sq = INFINITY;
+    uint32_t nearest_sq = UINT32_MAX;
     for (uint8_t i = 0U; i < scene->object_count; ++i) {
-        const RescueObject *block = &scene->objects[i];
-        if ((excluded_objects & (1UL << i)) != 0U || block->type != track->target.type ||
-            (outside_only != 0U && App_BlockCrowd_Is_In_Safe_Zone(scene, block) != 0U)) {
+        const RescueObject *object = &scene->objects[i];
+        if ((excluded_objects & (1UL << i)) != 0U || object->type != type ||
+            (outside_only != 0U && App_BlockCrowd_Is_In_Safe_Zone(scene, object) != 0U)) {
             continue;
         }
-
-        const float dx = (float)block->cx - track->target.cx;
-        const float dy = (float)block->cy - track->target.cy;
-        if (fabsf(dx) > track->match_x_px || fabsf(dy) > track->match_y_px) {
+        const int32_t dx = (int32_t)object->cx - cx;
+        const int32_t dy = (int32_t)object->cy - cy;
+        if (dx < -BLOCK_TRACK_MATCH_X_PX || dx > BLOCK_TRACK_MATCH_X_PX ||
+            dy < -BLOCK_TRACK_MATCH_Y_PX || dy > BLOCK_TRACK_MATCH_Y_PX) {
             continue;
         }
-
-        const float distance_sq = dx * dx + dy * dy;
+        const uint32_t distance_sq = (uint32_t)(dx * dx + dy * dy);
         if (distance_sq < nearest_sq) {
-            second_nearest_sq = nearest_sq;
             nearest_sq = distance_sq;
-            matched = block;
-        } else if (distance_sq < second_nearest_sq) {
-            second_nearest_sq = distance_sq;
+            matched = object;
         }
     }
+    return matched;
+}
 
-    if (outside_only == 0U && matched != NULL &&
-        sqrtf(second_nearest_sq) - sqrtf(nearest_sq) <= BLOCK_TRACK_DISTANCE_TIE_PX) {
+/**
+ * @brief 连续对准时先关联已选目标，新阶段或判丢后按原目标 X 初选。
+ * @param track 当前对准阶段独立的跟踪实例。
+ * @param scene 当前有效场景，无可用场景传 NULL。
+ * @param type 当前阶段所需类别，切换类别时重新初选。
+ * @param target_x 初选使用的中心 X，单位 px。
+ * @param outside_only 非零时只选区外物块。
+ * @return 当前帧可用于对准的条目，无匹配时返回 NULL。
+ */
+const RescueObject *App_BlockTrack_Align_Target(AppBlockTrack *track, const RescueScene *scene,
+                                               uint8_t type, float target_x, uint8_t outside_only) {
+    const RescueObject *target = NULL;
+    if (track->locked != 0U && (track->target.type != type || track->outside_only != outside_only)) {
+        App_BlockTrack_Init(track);
+    }
+    if (track->locked != 0U) {
+        const AppBlockTrackResult result = App_BlockTrack_Pro(track, scene, HAL_GetTick(), &target);
+        if (result != BLOCK_TRACK_LOST) {
+            return target;
+        }
+        App_BlockTrack_Init(track);
         return NULL;
     }
-    return matched;
-}
-
-/**
- * @brief 按已锁定类别和身份关联新帧中的物块。
- * @param track 含上次成功关联检测框和匹配容差的跟踪实例。
- * @param scene 调用方传入的完整有效帧。
- * @param excluded_objects 要跳过的帧内条目位图，最低位对应首个条目。
- * @return 同类别同 ID 的条目，或无 ID 时中心在容差内的唯一条目。无匹配时返回 NULL。
- */
-static const RescueObject *App_BlockTrack_Match(const AppBlockTrack *track, const RescueScene *scene,
-                                                 uint32_t excluded_objects) {
-    const RescueObject *matched = NULL;
-    for (uint8_t i = 0U; i < scene->object_count; ++i) {
-        const RescueObject *block = &scene->objects[i];
-        if ((excluded_objects & (1UL << i)) != 0U || block->type != track->target.type) {
-            continue;
-        }
-        if (track->target.track_id != 0U) {
-            if (block->track_id == track->target.track_id) {
-                return block;
+    if (scene != NULL) {
+        float best = 0.0f;
+        for (uint8_t i = 0U; i < scene->object_count; ++i) {
+            const RescueObject *object = &scene->objects[i];
+            if (object->type != type ||
+                (outside_only != 0U && App_BlockCrowd_Is_In_Safe_Zone(scene, object) != 0U)) {
+                continue;
             }
-            continue;
-        }
-
-        if (fabsf((float)block->cx - track->target.cx) <= track->match_x_px &&
-            fabsf((float)block->cy - track->target.cy) <= track->match_y_px) {
-            if (matched != NULL) {
-                return NULL;
+            float error = (float)object->cx - target_x;
+            if (error < 0.0f) {
+                error = -error;
             }
-            matched = block;
+            if (target == NULL || error < best) {
+                best = error;
+                target = object;
+            }
+        }
+        if (target != NULL) {
+            App_BlockTrack_Lock(track, scene, target);
+            track->outside_only = outside_only;
         }
     }
-    return matched;
+    return target;
 }
 
 /**
@@ -215,16 +199,12 @@ AppBlockTrackResult App_BlockTrack_Pro_Excluding(AppBlockTrack *track, const Res
         return BLOCK_TRACK_TRACKED;
     }
 
-    const RescueObject *target = track->match_mode == BLOCK_TRACK_MATCH_ID_OR_POSITION
-        ? App_BlockTrack_Match(track, scene, excluded_objects)
-        : App_BlockTrack_Match_Nearest(track, scene, excluded_objects);
+    const RescueObject *target = App_BlockTrack_Match_Center(scene, track->target.type, track->target.cx,
+                                                            track->target.cy, excluded_objects, track->outside_only);
     if (target == NULL) {
         track->last_frame_id = scene->frame_id;
         track->last_capture_ms = scene->capture_ms;
         return App_BlockTrack_Wait(track, now_ms);
-    }
-    if (App_BlockCrowd_Is_In_Safe_Zone(scene, target) != 0U) {
-        return BLOCK_TRACK_LOST;
     }
 
     // 到期当毫秒收到的目标仍可恢复。用当前 Tick 换算两个事件的间隔以处理回绕。

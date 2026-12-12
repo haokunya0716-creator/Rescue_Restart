@@ -64,9 +64,6 @@
 #if RESCUE_MODE == RESCUE_MODE_WEB && !defined(RESCUE_MANUAL_CONTROL)
 #define RESCUE_MANUAL_CONTROL
 #endif
-#ifndef RESCUE_MANUAL_CONTROL
-#include "oled_hardware_i2c.h"
-#endif
 #if RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
 #include "VioSafeTest/App_VioSafeTest.h"
 #endif
@@ -162,65 +159,6 @@ static void Report_Vio_Protocol_Errors(void)
 }
 #endif
 
-#if !defined(RESCUE_MANUAL_CONTROL) && (RESCUE_MODE == RESCUE_MODE_TASK || RESCUE_MODE == RESCUE_MODE_FOLLOWUP_TEST)
-static void Show_Task_Status(void)
-{
-  static const uint_least16_t *const labels[] = {
-    [TASK_WAIT_START] = u"等待启动",
-    [TASK_TURN_45] = u"转向",
-    [TASK_FORWARD] = u"定时前进",
-    [TASK_FIND_FIVE_FIRST] = u"寻找绿块",
-    [TASK_FIND_FIVE] = u"寻找下一批",
-    [TASK_CHECK_FIRST] = u"首次复检",
-    [TASK_CHECK] = u"后续复检",
-    [TASK_FIND_SAFE_SUPPLIES] = u"寻找安全区",
-    [TASK_FIND_SAFE_INJURED] = u"寻找伤员区",
-    [TASK_END] = u"任务结束",
-    [TASK_START_ALIGN_BLOCKS] = u"对准中",
-    [TASK_MESS_UP_ALL] = u"复检失败",
-    [TASK_SAFE_WAIT_FRAME_UP] = u"等待",
-    [TASK_RESTORE_FRONT_VIEW] = u"摄像头回正",
-    [TASK_SAFE_FORWARD] = u"定时前进",
-    [TASK_SAFE_TURN_OPPOSITE] = u"转向",
-    [TASK_SAFE_WAIT_PLACE_VIEW] = u"等待正视",
-    [TASK_SAFE_APPROACH_PLACE] = u"前后对准",
-    [TASK_SAFE_PAUSE] = u"前进后等待",
-    [TASK_SAFE_BACKWARD] = u"向后",
-    [TASK_FORWARD_SECOND] = u"第二段直行",
-    [TASK_WAIT_FOLLOWUP_VIEW] = u"等待正视",
-    [TASK_FOLLOWUP_SIMULATE_PLACE] = u"模拟投放",
-    [TASK_START_WAIT_FRAME_DOWN] = u"等待",
-    [TASK_START_BACKWARD] = u"向后",
-    [TASK_START_TURN_90] = u"左转90度",
-    [TASK_START_FORWARD_AFTER_TURN] = u"定时前进",
-  };
-  static int last_state = -1;
-  const TaskDisplayStatus status = App_Task_Get_Display_Status();
-
-  if ((int)status.state != last_state) {
-    OLED_ShowChineseLine(0U, labels[status.state]);
-    last_state = (int)status.state;
-  }
-}
-#elif !defined(RESCUE_MANUAL_CONTROL) && (RESCUE_MODE == RESCUE_MODE_X || RESCUE_MODE == RESCUE_MODE_XY)
-static void Show_Safe_Align_Test_Status(void)
-{
-  static const uint_least16_t *const labels[] = {
-    [SAFE_ALIGN_TEST_IDLE] = u"",
-    [SAFE_ALIGN_TEST_SEARCHING] = u"寻找安全区",
-    [SAFE_ALIGN_TEST_ALIGNING] = u"对准中",
-    [SAFE_ALIGN_TEST_ALIGNED] = u"已到位",
-  };
-  static SafeAlignTestStatus last_status = SAFE_ALIGN_TEST_IDLE;
-  const SafeAlignTestStatus status = App_Get_Safe_Align_Test_Status();
-
-  if (status != last_status) {
-    OLED_ShowChineseLine(0U, labels[status]);
-    last_status = status;
-  }
-}
-#endif
-
 /* USER CODE END 0 */
 
 /**
@@ -276,9 +214,6 @@ int main(void)
 #else
   App_Task_Init();//其他的相关初始化
 #endif
-#ifndef RESCUE_MANUAL_CONTROL
-  OLED_Init();
-#endif
   /*
    * TIM1 以 1 MHz 计数并开启更新中断，供 gx_GetUs() 提供
    * 64 位微秒时间戳。TIM1 的自动重装载值为 65535，因此每次
@@ -305,10 +240,10 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-
+    //App_Servo_SetAngle(&servo_1,25);
     // PERIODIC_START(PRINTF_ANGLE,50)
     // //App_USART1_Printf("%f,%f,%f,%f\n",speed_l_measure,speed_l_ref,speed_r_measure,speed_r_ref);
-    // App_USART1_Printf("%f,%f\n",angle_yaw,angle_yaw_target);
+    // App_USART1_Printf("%f,%f\n",angle_yaw,angle_yaw_ref);
     // PERIODIC_END
     // App_Angle_Pro();
 #if RESCUE_MODE != RESCUE_MODE_VIO_SAFE_TEST
@@ -320,7 +255,7 @@ int main(void)
     App_Button_Proc();
     PERIODIC_END
 
-    PERIODIC_START(Toggle_LED,500)
+    PERIODIC_START(Toggle_LED,200)
     HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
     PERIODIC_END
 
@@ -335,7 +270,7 @@ int main(void)
     App_Vision_Update();
 #if defined(VISION_TYPE_PRINT_ENABLE) && !defined(RESCUE_MANUAL_CONTROL)
     PERIODIC_START(Print_Vision, 50U)
-    Print_Vision_Types();
+    //Print_Vision_Types();
     PERIODIC_END
 #endif
 #ifdef RESCUE_MANUAL_CONTROL
@@ -368,14 +303,8 @@ int main(void)
         safe_align_test_running = 0U;
       }
     }
-    PERIODIC_START(Safe_Align_OLED, 100U)
-    Show_Safe_Align_Test_Status();
-    PERIODIC_END
 #elif RESCUE_MODE == RESCUE_MODE_TASK || RESCUE_MODE == RESCUE_MODE_FOLLOWUP_TEST
     App_Task_Pro();
-    PERIODIC_START(Task_OLED, 100U)
-    Show_Task_Status();
-    PERIODIC_END
 #endif
 #if !defined(RESCUE_MANUAL_CONTROL) && RESCUE_MODE == RESCUE_MODE_VIO_SAFE_TEST
     App_UartRx_ReportChinese(&camera_rx, "USART2");

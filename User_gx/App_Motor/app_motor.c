@@ -248,7 +248,7 @@ void App_Motor_Init(void)
     PID_Init(&pid_position_mid, 0.0f, 0.0f, 0.0f);
     PID_LimitConfig(&pid_position_mid, 70.0f, -70.0f);
 
-    PID_Init(&pid_angle_yaw, 0.7f, 0.3f, 0.0f);
+    PID_Init(&pid_angle_yaw, 0.8f, 0.5f, 0.0f);
     /*
      * 当前角度环使用 Kp=0.9、Ki=0、Kd=0，后续可以根据小车响应继续调参。
      */

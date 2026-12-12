@@ -96,9 +96,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
         MyLib/DRV8701/drv8701.c
         MyLib/DRV8701/drv8701.h
-        User_gx/Oled_ssd/oled_hardware_i2c.c
-        User_gx/Oled_ssd/oled_hardware_i2c.h
-        User_gx/Oled_ssd/oledfont.h
 
         App_Task/App_Task.c
         App_Task/App_Task.h
@@ -122,7 +119,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
         MyLib/Inc
         MyLib/Src
         MyLib/DRV8701
-        User_gx/Oled_ssd
         App_Task
 
 )
@@ -150,13 +146,19 @@ endif()
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 
+add_library(app_orange_crowd STATIC
+    App_Task/App_OrangeCrowd.c
+    App_Task/App_OrangeCrowd.h
+)
+target_include_directories(app_orange_crowd PRIVATE User_gx/App_Protocol)
+
 add_library(app_block_crowd STATIC
     App_Task/App_BlockCrowd.c
     App_Task/App_BlockCrowd.h
 )
 target_include_directories(app_block_crowd PUBLIC App_Task User_gx/App_Protocol)
 target_include_directories(app_block_crowd PRIVATE User_gx/App_Motor User_gx/App_Servo User_gx/Inc MyLib/Inc)
-target_link_libraries(app_block_crowd PRIVATE stm32cubemx)
+target_link_libraries(app_block_crowd PRIVATE stm32cubemx app_orange_crowd)
 
 # 保留独立判定函数及其引用的阈值，供 Debug ELF 中的 Ozone 调参使用。
 target_link_options(${CMAKE_PROJECT_NAME} PRIVATE

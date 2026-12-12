@@ -17,7 +17,7 @@ extern volatile uint16_t block_crowd_y_err_px; // 纵向下沿差的上限，单
 // #define BLOCK_CROWD_center_x 625  //检测到拥挤物块时，对准拥挤物块时的x
 // #define BLOCK_CROWD_x_error_max 30 //检测到拥挤物块时，对准拥挤物块时的x允许的最大误差
 // #define BLOCK_CROWD_y_error_max 20 //检测到拥挤物块时，对准拥挤物块时的y允许的最大误差
-#define BLOCK_CROWD_IMPACT_FORWARD_SPEED_CM_S 48.0f // 落框后前进的单轮目标速度，单位 cm/s。
+#define BLOCK_CROWD_IMPACT_FORWARD_SPEED_CM_S 50.0f // 落框后前进的单轮目标速度，单位 cm/s。
 #define BLOCK_CROWD_IMPACT_FORWARD_TIME_MS 1000U // 落框后前进的持续时间，单位 ms。
 
 typedef struct {
@@ -32,11 +32,15 @@ typedef enum {
 } AppBlockCrowdResult;
 
 uint8_t App_BlockCrowd_Get_Center_Thresholds(uint16_t target_cy, AppBlockCrowdCenterThresholds *thresholds);
+uint8_t App_BlockCrowd_Get_Target_Center_Thresholds(const RescueObject *target,
+                                                   AppBlockCrowdCenterThresholds *thresholds);
 uint8_t App_BlockCrowd_Is_Center_Pair_Crowded(const RescueObject *target, const RescueObject *neighbor,
                                             const AppBlockCrowdCenterThresholds *thresholds);
 AppBlockCrowdResult App_BlockCrowd_Check_Center_Neighbors(const RescueScene *scene, const RescueObject *target);
 uint8_t App_Is_Block_Pair_Crowded(const AppVisionObject *block_a, const AppVisionObject *block_b);
 uint8_t App_BlockCrowd_Is_In_Safe_Zone(const RescueScene *scene, const RescueObject *block);
+void App_BlockCrowd_Safe_Tracks_Init(void);
+void App_BlockCrowd_Filter_Safe_Blocks(RescueScene *scene);
 const RescueObject *App_BlockCrowd_Select_Target(const RescueScene *scene, uint16_t green_score,
                                                 uint16_t casualty_score);
 void App_BlockCrowd_Impact_Init(void);
